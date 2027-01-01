@@ -20,8 +20,8 @@ def get_dashboard(
     scope: Literal["month", "year"] = Query(default="month"),
     year: int | None = Query(default=None, ge=2000, le=2100),
     month: int | None = Query(default=None, ge=1, le=12),
-    _auth: AuthContext = Depends(get_auth_context),
+    auth: AuthContext = Depends(get_auth_context),
     db: Session = Depends(get_db),
 ) -> DashboardResponse:
     """Return full dashboard summary for the selected month or year."""
-    return build_dashboard(db, scope=scope, year=year, month=month)
+    return build_dashboard(db, user_id=auth.user.id, scope=scope, year=year, month=month)

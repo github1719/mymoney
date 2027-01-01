@@ -67,11 +67,41 @@ def _row_to_dict(obj: Any) -> dict[str, Any]:
     return out
 
 
-def build_json_snapshot(db: Session) -> dict[str, Any]:
+def build_json_snapshot(db: Session, user_id: str) -> dict[str, Any]:
     data: dict[str, list[dict[str, Any]]] = {}
     total_records = 0
+
+    cat_ids = [
+        c.id for c in db.execute(select(Category).where(Category.user_id == user_id)).scalars().all()
+    ]
+    acc_ids = [
+        a.id for a in db.execute(select(Account).where(Account.user_id == user_id)).scalars().all()
+    ]
+    tx_ids = [
+        t.id for t in db.execute(select(Transaction).where(Transaction.user_id == user_id)).scalars().all()
+    ]
+    inv_ids = [
+        i.id for i in db.execute(select(Investment).where(Investment.user_id == user_id)).scalars().all()
+    ]
+
     for table_name, model in EXPORT_TABLES:
-        rows = [_row_to_dict(r) for r in db.execute(select(model)).scalars().all()]
+        if hasattr(model, "user_id"):
+            stmt = select(model).where(model.user_id == user_id)
+        elif model is CategoryAlias:
+            stmt = select(model).where(CategoryAlias.category_id.in_(cat_ids)) if cat_ids else None
+        elif model is CreditCard:
+            stmt = select(model).where(CreditCard.account_id.in_(acc_ids)) if acc_ids else None
+        elif model is TransactionSplit:
+            stmt = select(model).where(TransactionSplit.transaction_id.in_(tx_ids)) if tx_ids else None
+        elif model is InvestmentTransaction:
+            stmt = (
+                select(model).where(InvestmentTransaction.investment_id.in_(inv_ids))
+                if inv_ids
+                else None
+            )
+        else:
+            stmt = select(model)
+        rows = [_row_to_dict(r) for r in db.execute(stmt).scalars().all()] if stmt is not None else []
         data[table_name] = rows
         total_records += len(rows)
     return {
@@ -88,6 +118,7 @@ def build_json_snapshot(db: Session) -> dict[str, Any]:
 def _record_backup_history(
     db: Session,
     *,
+    user_id: str,
     backup_type: str,
     file_name: str,
     file_path: str | None,
@@ -96,6 +127,7 @@ def _record_backup_history(
     record_count: int,
 ) -> BackupHistory:
     row = BackupHistory(
+        user_id=user_id,
         backup_type=backup_type,
         file_name=file_name,
         file_path=file_path,
@@ -141,10 +173,18 @@ def _parse_and_validate_backup(raw_bytes: bytes, password: str | None) -> dict[s
     return parsed
 
 
-def _duplicate_summary(db: Session, backup_data: dict[str, list[dict[str, Any]]]) -> dict[str, int]:
-    existing_tx_ids = set(db.execute(select(Transaction.id)).scalars().all())
+def _duplicate_summary(db: Session, user_id: str, backup_data: dict[str, list[dict[str, Any]]]) -> dict[str, int]:
+    existing_tx_ids = set(
+        db.execute(select(Transaction.id).where(Transaction.user_id == user_id)).scalars().all()
+    )
     existing_tx_hashes = {
-        h for h in db.execute(select(Transaction.external_hash)).scalars().all() if h
+        h
+        for h in db.execute(
+            select(Transaction.external_hash).where(Transaction.user_id == user_id)
+        )
+        .scalars()
+        .all()
+        if h
     }
     tx_rows = backup_data.get("transactions", [])
     dup_by_id = sum(1 for t in tx_rows if t.get("id") in existing_tx_ids)
@@ -167,10 +207,19 @@ router = APIRouter(prefix="/backups", tags=["backups"])
 
 @router.get("/history")
 def get_backup_history(
-    _auth: AuthContext = Depends(get_auth_context),
+    auth: AuthContext = Depends(get_auth_context),
     db: Session = Depends(get_db),
 ) -> list[dict]:
-    rows = db.execute(select(BackupHistory).order_by(BackupHistory.created_at.desc()).limit(50)).scalars().all()
+    rows = (
+        db.execute(
+            select(BackupHistory)
+            .where(BackupHistory.user_id == auth.user.id)
+            .order_by(BackupHistory.created_at.desc())
+            .limit(50)
+        )
+        .scalars()
+        .all()
+    )
     return [
         {
             "id": r.id,
@@ -191,11 +240,11 @@ def get_backup_history(
 @router.post("/export/json")
 def export_json_backup(
     payload: ExportJsonRequest = ExportJsonRequest(),
-    _auth: AuthContext = Depends(require_csrf),
+    auth: AuthContext = Depends(require_csrf),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> Response:
-    snapshot = build_json_snapshot(db)
+    snapshot = build_json_snapshot(db, auth.user.id)
     is_enc = bool(payload.encrypt_password)
     if is_enc:
         try:
@@ -216,6 +265,7 @@ def export_json_backup(
 
     _record_backup_history(
         db,
+        user_id=auth.user.id,
         backup_type="json_encrypted" if is_enc else "json",
         file_name=file_name,
         file_path=saved_path,
@@ -235,12 +285,21 @@ def export_json_backup(
 
 @router.post("/export/csv")
 def export_csv_transactions(
-    _auth: AuthContext = Depends(require_csrf),
+    auth: AuthContext = Depends(require_csrf),
     db: Session = Depends(get_db),
 ) -> Response:
-    cats = {c.id: c.name for c in db.execute(select(Category)).scalars().all()}
-    accs = {a.id: a.name for a in db.execute(select(Account)).scalars().all()}
-    txs = db.execute(select(Transaction).order_by(Transaction.tx_date.desc())).scalars().all()
+    uid = auth.user.id
+    cats = {c.id: c.name for c in db.execute(select(Category).where(Category.user_id == uid)).scalars().all()}
+    accs = {a.id: a.name for a in db.execute(select(Account).where(Account.user_id == uid)).scalars().all()}
+    txs = (
+        db.execute(
+            select(Transaction)
+            .where(Transaction.user_id == uid)
+            .order_by(Transaction.tx_date.desc())
+        )
+        .scalars()
+        .all()
+    )
 
     buf = io.StringIO()
     writer = csv.writer(buf)
@@ -268,6 +327,7 @@ def export_csv_transactions(
     file_name = f"mymoney_transactions_{stamp}.csv"
     _record_backup_history(
         db,
+        user_id=uid,
         backup_type="csv",
         file_name=file_name,
         file_path=None,
@@ -286,13 +346,14 @@ def export_csv_transactions(
 def export_pdf_report(
     year: int = Query(ge=2000, le=2100),
     month: int = Query(ge=1, le=12),
-    _auth: AuthContext = Depends(require_csrf),
+    auth: AuthContext = Depends(require_csrf),
     db: Session = Depends(get_db),
 ) -> Response:
-    pdf_bytes = generate_monthly_pdf_report(db, year, month)
+    pdf_bytes = generate_monthly_pdf_report(db, year, month, user_id=auth.user.id)
     file_name = f"mymoney_report_{year:04d}_{month:02d}.pdf"
     _record_backup_history(
         db,
+        user_id=auth.user.id,
         backup_type="pdf",
         file_name=file_name,
         file_path=None,
@@ -311,7 +372,7 @@ def export_pdf_report(
 async def validate_backup_file(
     file: UploadFile = File(...),
     password: str | None = Form(default=None),
-    _auth: AuthContext = Depends(require_csrf),
+    auth: AuthContext = Depends(require_csrf),
     db: Session = Depends(get_db),
 ) -> dict:
     raw = await file.read()
@@ -320,7 +381,7 @@ async def validate_backup_file(
     parsed = _parse_and_validate_backup(raw, password)
     data_map = parsed["data"]
     counts = {name: len(data_map.get(name, [])) for name, _ in EXPORT_TABLES}
-    dups = _duplicate_summary(db, data_map)
+    dups = _duplicate_summary(db, auth.user.id, data_map)
     return {
         "valid": True,
         "format_version": parsed.get("format_version"),
@@ -337,7 +398,7 @@ async def restore_backup_file(
     file: UploadFile = File(...),
     confirm: bool = Form(default=False),
     password: str | None = Form(default=None),
-    _auth: AuthContext = Depends(require_csrf),
+    auth: AuthContext = Depends(require_csrf),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> dict:
@@ -347,18 +408,20 @@ async def restore_backup_file(
             "Explicit confirmation is required before overwriting existing financial data.",
             status.HTTP_400_BAD_REQUEST,
         )
+    uid = auth.user.id
     raw = await file.read()
     parsed = _parse_and_validate_backup(raw, password)
     data_map = parsed["data"]
 
     # Mandatory automatic pre-restore safety backup saved locally BEFORE touching DB
-    pre_snap = build_json_snapshot(db)
+    pre_snap = build_json_snapshot(db, uid)
     pre_bytes = json.dumps(pre_snap, indent=2, ensure_ascii=False).encode("utf-8")
     stamp = datetime.now(ZoneInfo("Asia/Kolkata")).strftime("%Y%m%d_%H%M%S")
     pre_file = f"pre_restore_snapshot_{stamp}.json"
     pre_dest = _write_local_backup(settings, pre_file, pre_bytes)
     _record_backup_history(
         db,
+        user_id=uid,
         backup_type="pre_restore",
         file_name=pre_file,
         file_path=str(pre_dest),
@@ -367,10 +430,24 @@ async def restore_backup_file(
         record_count=pre_snap["record_count"],
     )
 
-    # Atomic replace inside single transaction (reverse FK delete order, forward insert order)
+    # Atomic replace scoped strictly to current user's rows
+    cat_ids = [c.id for c in db.execute(select(Category).where(Category.user_id == uid)).scalars().all()]
+    acc_ids = [a.id for a in db.execute(select(Account).where(Account.user_id == uid)).scalars().all()]
+    tx_ids = [t.id for t in db.execute(select(Transaction).where(Transaction.user_id == uid)).scalars().all()]
+    inv_ids = [i.id for i in db.execute(select(Investment).where(Investment.user_id == uid)).scalars().all()]
+
     try:
         for _name, model in reversed(EXPORT_TABLES):
-            db.query(model).delete()
+            if hasattr(model, "user_id"):
+                db.query(model).filter(model.user_id == uid).delete(synchronize_session=False)
+            elif model is CategoryAlias and cat_ids:
+                db.query(CategoryAlias).filter(CategoryAlias.category_id.in_(cat_ids)).delete(synchronize_session=False)
+            elif model is CreditCard and acc_ids:
+                db.query(CreditCard).filter(CreditCard.account_id.in_(acc_ids)).delete(synchronize_session=False)
+            elif model is TransactionSplit and tx_ids:
+                db.query(TransactionSplit).filter(TransactionSplit.transaction_id.in_(tx_ids)).delete(synchronize_session=False)
+            elif model is InvestmentTransaction and inv_ids:
+                db.query(InvestmentTransaction).filter(InvestmentTransaction.investment_id.in_(inv_ids)).delete(synchronize_session=False)
         db.flush()
 
         inserted = 0
@@ -378,6 +455,10 @@ async def restore_backup_file(
             allowed_cols = {c.name for c in model.__table__.columns}
             for row_dict in data_map.get(name, []):
                 clean = {k: v for k, v in row_dict.items() if k in allowed_cols}
+                if hasattr(model, "user_id"):
+                    clean["user_id"] = uid
+                if model is AppSettings:
+                    clean.pop("id", None)
                 db.add(model(**clean))
                 inserted += 1
             db.flush()

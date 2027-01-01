@@ -1,14 +1,27 @@
 import { useState, type FormEvent } from "react";
-import { Wallet, KeyRound, Grid3X3, Eye, EyeOff, ShieldCheck } from "lucide-react";
+import { Wallet, KeyRound, Grid3X3, Eye, EyeOff, ShieldCheck, UserPlus } from "lucide-react";
 import { useAuth } from "./AuthContext";
 import { ApiError } from "@/services/api";
 
+function getLastUsername(): string {
+  try {
+    return window.localStorage.getItem("mymoney_last_username") ?? "";
+  } catch {
+    return "";
+  }
+}
+
 export function LoginPage() {
-  const { status, login, loginWithPin } = useAuth();
+  const { status, login, loginWithPin, register } = useAuth();
   const pinAvailable = Boolean(status?.pin_enabled);
-  const [mode, setMode] = useState<"password" | "pin">(pinAvailable ? "pin" : "password");
-  const [username, setUsername] = useState("");
+  const allowRegistration = status?.allow_registration !== false;
+  const [mode, setMode] = useState<"password" | "pin" | "register">(
+    pinAvailable ? "pin" : "password",
+  );
+  const [username, setUsername] = useState(getLastUsername);
+  const [displayName, setDisplayName] = useState("");
   const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
   const [pin, setPin] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -36,7 +49,7 @@ export function LoginPage() {
     setError(null);
     setSubmitting(true);
     try {
-      await loginWithPin(pin);
+      await loginWithPin(pin, username);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Incorrect PIN.");
       setPin("");
@@ -44,6 +57,42 @@ export function LoginPage() {
       setSubmitting(false);
     }
   };
+
+  const handleRegisterSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    if (username.trim().length < 3) {
+      setError("Username must be at least 3 characters.");
+      return;
+    }
+    if (password.length < 8) {
+      setError("Password must be at least 8 characters.");
+      return;
+    }
+    if (password !== confirmPassword) {
+      setError("Passwords do not match.");
+      return;
+    }
+    if (pin && !/^\d{4,6}$/.test(pin)) {
+      setError("Optional PIN must be 4 to 6 digits.");
+      return;
+    }
+    setSubmitting(true);
+    try {
+      await register({
+        username: username.trim(),
+        display_name: displayName.trim() || username.trim(),
+        password,
+        pin: pin || undefined,
+      });
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not create account.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const tabCols = pinAvailable && allowRegistration ? "grid-cols-3" : "grid-cols-2";
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-background p-4 sm:p-6">
@@ -55,43 +104,66 @@ export function LoginPage() {
           <div>
             <h1 className="text-2xl font-bold tracking-tight">MyMoney</h1>
             <p className="text-sm text-muted-foreground">
-              {status?.is_remote ? "Remote access — sign in required" : "Sign in to your vault"}
+              {mode === "register"
+                ? "Create your private personal vault"
+                : status?.is_remote
+                  ? "Remote access — sign in required"
+                  : "Sign in to your personal vault"}
             </p>
           </div>
         </div>
 
-        {pinAvailable && (
-          <div className="mb-5 grid grid-cols-2 gap-1.5 rounded-xl bg-muted p-1">
+        {(pinAvailable || allowRegistration) && (
+          <div className={`mb-5 grid ${tabCols} gap-1 rounded-xl bg-muted p-1`}>
             <button
               type="button"
               onClick={() => {
                 setMode("password");
                 setError(null);
               }}
-              className={`flex h-9 items-center justify-center gap-1.5 rounded-lg text-sm font-medium transition ${
+              className={`flex h-9 items-center justify-center gap-1.5 rounded-lg text-xs font-medium transition sm:text-sm ${
                 mode === "password"
                   ? "bg-card text-foreground shadow-sm"
                   : "text-muted-foreground hover:text-foreground"
               }`}
             >
-              <KeyRound className="h-4 w-4" />
-              Password
+              <KeyRound className="h-3.5 w-3.5" />
+              Sign In
             </button>
-            <button
-              type="button"
-              onClick={() => {
-                setMode("pin");
-                setError(null);
-              }}
-              className={`flex h-9 items-center justify-center gap-1.5 rounded-lg text-sm font-medium transition ${
-                mode === "pin"
-                  ? "bg-card text-foreground shadow-sm"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              <Grid3X3 className="h-4 w-4" />
-              Quick PIN
-            </button>
+            {pinAvailable && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMode("pin");
+                  setError(null);
+                }}
+                className={`flex h-9 items-center justify-center gap-1.5 rounded-lg text-xs font-medium transition sm:text-sm ${
+                  mode === "pin"
+                    ? "bg-card text-foreground shadow-sm"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <Grid3X3 className="h-3.5 w-3.5" />
+                Quick PIN
+              </button>
+            )}
+            {allowRegistration && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMode("register");
+                  setError(null);
+                }}
+                className={`flex h-9 items-center justify-center gap-1.5 rounded-lg text-xs font-medium transition sm:text-sm ${
+                  mode === "register"
+                    ? "bg-card text-foreground shadow-sm"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <UserPlus className="h-3.5 w-3.5" />
+                Sign Up
+              </button>
+            )}
           </div>
         )}
 
@@ -104,7 +176,7 @@ export function LoginPage() {
           </div>
         )}
 
-        {mode === "password" ? (
+        {mode === "password" && (
           <form onSubmit={handlePasswordSubmit} className="space-y-4">
             <div className="space-y-1.5">
               <label htmlFor="loginUsername" className="text-sm font-medium">
@@ -154,8 +226,25 @@ export function LoginPage() {
               {submitting ? "Signing in…" : "Sign In"}
             </button>
           </form>
-        ) : (
+        )}
+
+        {mode === "pin" && (
           <form onSubmit={handlePinSubmit} className="space-y-4">
+            <div className="space-y-1.5">
+              <label htmlFor="pinUsername" className="text-sm font-medium">
+                Username
+              </label>
+              <input
+                id="pinUsername"
+                type="text"
+                autoComplete="username"
+                placeholder="Your username"
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                className="h-11 w-full rounded-xl border bg-background px-3.5 text-sm outline-none ring-ring focus:ring-2"
+              />
+            </div>
+
             <div className="space-y-1.5">
               <label htmlFor="loginPin" className="text-sm font-medium">
                 Enter PIN
@@ -185,9 +274,92 @@ export function LoginPage() {
           </form>
         )}
 
+        {mode === "register" && (
+          <form onSubmit={handleRegisterSubmit} className="space-y-3.5">
+            <div className="space-y-1">
+              <label htmlFor="regName" className="text-sm font-medium">
+                Your name
+              </label>
+              <input
+                id="regName"
+                type="text"
+                placeholder="e.g., Ayesha"
+                value={displayName}
+                onChange={(e) => setDisplayName(e.target.value)}
+                className="h-11 w-full rounded-xl border bg-background px-3.5 text-sm outline-none ring-ring focus:ring-2"
+              />
+            </div>
+            <div className="space-y-1">
+              <label htmlFor="regUsername" className="text-sm font-medium">
+                Username
+              </label>
+              <input
+                id="regUsername"
+                type="text"
+                autoComplete="username"
+                placeholder="3-32 chars (letters, numbers, . _ -)"
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                className="h-11 w-full rounded-xl border bg-background px-3.5 text-sm outline-none ring-ring focus:ring-2"
+                required
+              />
+            </div>
+            <div className="space-y-1">
+              <label htmlFor="regPassword" className="text-sm font-medium">
+                Password <span className="text-xs text-muted-foreground">(min 8 chars)</span>
+              </label>
+              <input
+                id="regPassword"
+                type={showPassword ? "text" : "password"}
+                autoComplete="new-password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                className="h-11 w-full rounded-xl border bg-background px-3.5 text-sm outline-none ring-ring focus:ring-2"
+                required
+              />
+            </div>
+            <div className="space-y-1">
+              <label htmlFor="regConfirm" className="text-sm font-medium">
+                Confirm password
+              </label>
+              <input
+                id="regConfirm"
+                type={showPassword ? "text" : "password"}
+                autoComplete="new-password"
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                className="h-11 w-full rounded-xl border bg-background px-3.5 text-sm outline-none ring-ring focus:ring-2"
+                required
+              />
+            </div>
+            <div className="space-y-1">
+              <label htmlFor="regPin" className="text-sm font-medium">
+                Quick PIN <span className="text-xs text-muted-foreground">(optional, 4–6 digits)</span>
+              </label>
+              <input
+                id="regPin"
+                type="password"
+                inputMode="numeric"
+                maxLength={6}
+                placeholder="••••"
+                value={pin}
+                onChange={(e) => setPin(e.target.value.replace(/\D/g, ""))}
+                className="h-11 w-full rounded-xl border bg-background px-3.5 text-sm tracking-widest outline-none ring-ring focus:ring-2"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={submitting}
+              className="h-11 w-full rounded-xl bg-primary px-4 text-sm font-semibold text-primary-foreground shadow-sm transition hover:opacity-95 disabled:opacity-60"
+            >
+              {submitting ? "Creating account…" : "Create Account"}
+            </button>
+          </form>
+        )}
+
         <div className="mt-6 flex items-center justify-center gap-2 text-xs text-muted-foreground">
           <ShieldCheck className="h-3.5 w-3.5 text-primary" />
-          <span>100% local · Zero external data transfer</span>
+          <span>Private per-user financial workspace</span>
         </div>
       </div>
     </div>

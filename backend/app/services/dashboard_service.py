@@ -35,8 +35,10 @@ from app.services.balance_service import (
 )
 
 
-def _get_app_tz(db: Session) -> ZoneInfo:
-    app_settings = db.get(AppSettings, 1)
+def _get_app_tz(db: Session, user_id: str) -> ZoneInfo:
+    app_settings = db.execute(
+        select(AppSettings).where(AppSettings.user_id == user_id)
+    ).scalar_one_or_none()
     tz_name = app_settings.timezone if app_settings else get_settings().default_timezone
     try:
         return ZoneInfo(tz_name)
@@ -57,12 +59,13 @@ def _shift_month(year: int, month: int, delta: int) -> tuple[int, int]:
 def build_dashboard(
     db: Session,
     *,
+    user_id: str,
     scope: str = "month",
     year: int | None = None,
     month: int | None = None,
 ) -> DashboardResponse:
-    """Aggregate all Dashboard KPIs, charts, balances, and recent entries for a month or year."""
-    tz = _get_app_tz(db)
+    """Aggregate all Dashboard KPIs, charts, balances, and recent entries for a user."""
+    tz = _get_app_tz(db, user_id)
     now_local = datetime.now(tz)
     today_str = now_local.strftime("%Y-%m-%d")
 
@@ -79,20 +82,31 @@ def build_dashboard(
         start_date, end_date, last_day = _month_bounds(target_year, target_month)
         label = f"{calendar.month_name[target_month]} {target_year}"
 
-    # Fetch lookup maps
-    categories = {c.id: c for c in db.execute(select(Category)).scalars().all()}
+    # Fetch user-scoped lookup maps
+    categories = {
+        c.id: c
+        for c in db.execute(select(Category).where(Category.user_id == user_id)).scalars().all()
+    }
     accounts_list = list(
         db.execute(
             select(Account)
-            .where(Account.is_archived.is_(False))
+            .where(Account.user_id == user_id, Account.is_archived.is_(False))
             .order_by(Account.sort_order.asc(), Account.name.asc())
         )
         .scalars()
         .all()
     )
-    all_accounts_map = {a.id: a for a in db.execute(select(Account)).scalars().all()}
+    all_accounts_map = {
+        a.id: a
+        for a in db.execute(select(Account).where(Account.user_id == user_id)).scalars().all()
+    }
     cc_map = {
-        cc.account_id: cc for cc in db.execute(select(CreditCard)).scalars().all()
+        cc.account_id: cc
+        for cc in db.execute(
+            select(CreditCard).join(Account, CreditCard.account_id == Account.id).where(Account.user_id == user_id)
+        )
+        .scalars()
+        .all()
     }
 
     # Period posted transactions
@@ -100,6 +114,7 @@ def build_dashboard(
         db.execute(
             select(Transaction)
             .where(
+                Transaction.user_id == user_id,
                 Transaction.status == "posted",
                 Transaction.tx_date >= start_date,
                 Transaction.tx_date <= end_date,
@@ -116,6 +131,7 @@ def build_dashboard(
     today_txs = list(
         db.execute(
             select(Transaction).where(
+                Transaction.user_id == user_id,
                 Transaction.status == "posted",
                 Transaction.tx_date == today_str,
                 Transaction.transaction_type.in_(["expense", "refund", "reimbursement"]),
@@ -127,7 +143,7 @@ def build_dashboard(
     today_expense = compute_monthly_tx_deltas(today_txs)["expense_paise"]
 
     # Account balances (asset sum vs credit card liabilities)
-    balances_map = compute_account_balances(db, include_archived=False)
+    balances_map = compute_account_balances(db, user_id=user_id, include_archived=False)
     account_items: list[AccountBalanceItem] = []
     liquid_savings_paise = 0
     for acc in accounts_list:
@@ -161,6 +177,7 @@ def build_dashboard(
     if scope == "month" and target_month is not None:
         overall_budget = db.execute(
             select(Budget).where(
+                Budget.user_id == user_id,
                 Budget.year == target_year,
                 Budget.month == target_month,
                 Budget.category_id.is_(None),
@@ -198,6 +215,7 @@ def build_dashboard(
         year_budgets = list(
             db.execute(
                 select(Budget).where(
+                    Budget.user_id == user_id,
                     Budget.year == target_year,
                     Budget.category_id.is_(None),
                 )
@@ -289,6 +307,7 @@ def build_dashboard(
     bar_txs = list(
         db.execute(
             select(Transaction).where(
+                Transaction.user_id == user_id,
                 Transaction.status == "posted",
                 Transaction.tx_date >= range_start,
                 Transaction.tx_date <= range_end,
@@ -339,7 +358,7 @@ def build_dashboard(
     # Investment summary (active holdings; manual valuation only — never fabricated)
     holdings = list(
         db.execute(
-            select(Investment).where(Investment.is_archived.is_(False))
+            select(Investment).where(Investment.user_id == user_id, Investment.is_archived.is_(False))
         )
         .scalars()
         .all()

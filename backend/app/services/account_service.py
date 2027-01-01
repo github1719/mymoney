@@ -54,31 +54,43 @@ def _serialize(acc: Account, balance_paise: int) -> AccountOut:
     )
 
 
-def list_accounts(db: Session, *, include_archived: bool = False) -> list[AccountOut]:
-    stmt = select(Account).order_by(Account.sort_order.asc(), Account.name.asc())
+def _get_owned_account(db: Session, user_id: str, account_id: str) -> Account:
+    acc = db.get(Account, account_id)
+    if acc is None or acc.user_id != user_id:
+        raise AppError("not_found", "Account not found.", status.HTTP_404_NOT_FOUND)
+    return acc
+
+
+def list_accounts(db: Session, *, user_id: str, include_archived: bool = False) -> list[AccountOut]:
+    stmt = (
+        select(Account)
+        .where(Account.user_id == user_id)
+        .order_by(Account.sort_order.asc(), Account.name.asc())
+    )
     if not include_archived:
         stmt = stmt.where(Account.is_archived.is_(False))
     accounts = list(db.execute(stmt).scalars().all())
-    balances = compute_account_balances(db, include_archived=include_archived)
+    balances = compute_account_balances(db, user_id=user_id, include_archived=include_archived)
     return [_serialize(a, balances.get(a.id, a.opening_balance_paise)) for a in accounts]
 
 
-def get_account(db: Session, account_id: str) -> AccountOut:
-    acc = db.get(Account, account_id)
-    if acc is None:
-        raise AppError("not_found", "Account not found.", status.HTTP_404_NOT_FOUND)
-    balances = compute_account_balances(db, include_archived=True)
+def get_account(db: Session, user_id: str, account_id: str) -> AccountOut:
+    acc = _get_owned_account(db, user_id, account_id)
+    balances = compute_account_balances(db, user_id=user_id, include_archived=True)
     return _serialize(acc, balances.get(acc.id, acc.opening_balance_paise))
 
 
-def create_account(db: Session, payload: AccountCreate) -> AccountOut:
+def create_account(db: Session, user_id: str, payload: AccountCreate) -> AccountOut:
     try:
         opening_paise = to_paise(payload.opening_balance)
     except (ValueError, TypeError) as exc:
         raise AppError("invalid_amount", str(exc), status.HTTP_400_BAD_REQUEST) from exc
 
-    max_order = db.execute(select(func.coalesce(func.max(Account.sort_order), -1))).scalar_one()
+    max_order = db.execute(
+        select(func.coalesce(func.max(Account.sort_order), -1)).where(Account.user_id == user_id)
+    ).scalar_one()
     acc = Account(
+        user_id=user_id,
         name=payload.name.strip(),
         account_type=payload.account_type,
         institution=payload.institution.strip() if payload.institution else None,
@@ -119,10 +131,8 @@ def create_account(db: Session, payload: AccountCreate) -> AccountOut:
     return _serialize(acc, opening_paise)
 
 
-def update_account(db: Session, account_id: str, payload: AccountUpdate) -> AccountOut:
-    acc = db.get(Account, account_id)
-    if acc is None:
-        raise AppError("not_found", "Account not found.", status.HTTP_404_NOT_FOUND)
+def update_account(db: Session, user_id: str, account_id: str, payload: AccountUpdate) -> AccountOut:
+    acc = _get_owned_account(db, user_id, account_id)
 
     if payload.name is not None:
         acc.name = payload.name.strip()
@@ -170,29 +180,25 @@ def update_account(db: Session, account_id: str, payload: AccountUpdate) -> Acco
             acc.credit_card.last4 = meta.last4
 
     db.commit()
-    return get_account(db, account_id)
+    return get_account(db, user_id, account_id)
 
 
-def set_archived(db: Session, account_id: str, archived: bool) -> AccountOut:
-    acc = db.get(Account, account_id)
-    if acc is None:
-        raise AppError("not_found", "Account not found.", status.HTTP_404_NOT_FOUND)
+def set_archived(db: Session, user_id: str, account_id: str, archived: bool) -> AccountOut:
+    acc = _get_owned_account(db, user_id, account_id)
     acc.is_archived = archived
     db.commit()
-    return get_account(db, account_id)
+    return get_account(db, user_id, account_id)
 
 
-def create_transfer(db: Session, payload: TransferRequest) -> Transaction:
+def create_transfer(db: Session, user_id: str, payload: TransferRequest) -> Transaction:
     if payload.from_account_id == payload.to_account_id:
         raise AppError(
             "same_account_transfer",
             "Source and destination accounts must be different.",
             status.HTTP_400_BAD_REQUEST,
         )
-    src = db.get(Account, payload.from_account_id)
-    dst = db.get(Account, payload.to_account_id)
-    if src is None or dst is None:
-        raise AppError("not_found", "Account not found.", status.HTTP_404_NOT_FOUND)
+    src = _get_owned_account(db, user_id, payload.from_account_id)
+    dst = _get_owned_account(db, user_id, payload.to_account_id)
 
     try:
         amount_paise = to_paise(payload.amount)
@@ -203,13 +209,17 @@ def create_transfer(db: Session, payload: TransferRequest) -> Transaction:
 
     if payload.idempotency_key:
         existing = db.execute(
-            select(Transaction).where(Transaction.idempotency_key == payload.idempotency_key)
+            select(Transaction).where(
+                Transaction.user_id == user_id,
+                Transaction.idempotency_key == payload.idempotency_key,
+            )
         ).scalar_one_or_none()
         if existing is not None:
             return existing
 
     subtype = "cc_payment" if (payload.is_cc_payment or dst.account_type == "credit_card") else "account_transfer"
     tx = Transaction(
+        user_id=user_id,
         transaction_type="transfer",
         transfer_subtype=subtype,
         amount_paise=amount_paise,

@@ -60,13 +60,14 @@ class BudgetHistoryPoint(BaseModel):
     utilization_pct: float
 
 
-def _month_expense_map(db: Session, year: int, month: int) -> tuple[int, dict[str, int]]:
+def _month_expense_map(db: Session, user_id: str, year: int, month: int) -> tuple[int, dict[str, int]]:
     last_day = calendar.monthrange(year, month)[1]
     start = f"{year:04d}-{month:02d}-01"
     end = f"{year:04d}-{month:02d}-{last_day:02d}"
     txs = list(
         db.execute(
             select(Transaction).where(
+                Transaction.user_id == user_id,
                 Transaction.status == "posted",
                 Transaction.tx_date >= start,
                 Transaction.tx_date <= end,
@@ -124,18 +125,21 @@ router = APIRouter(prefix="/budgets", tags=["budgets"])
 def get_budgets(
     year: int = Query(ge=2000, le=2100),
     month: int = Query(ge=1, le=12),
-    _auth: AuthContext = Depends(get_auth_context),
+    auth: AuthContext = Depends(get_auth_context),
     db: Session = Depends(get_db),
 ) -> BudgetsMonthResponse:
-    total_spent, by_cat = _month_expense_map(db, year, month)
+    total_spent, by_cat = _month_expense_map(db, auth.user.id, year, month)
     rows = list(
         db.execute(
-            select(Budget).where(Budget.year == year, Budget.month == month)
+            select(Budget).where(Budget.user_id == auth.user.id, Budget.year == year, Budget.month == month)
         )
         .scalars()
         .all()
     )
-    cats = {c.id: c for c in db.execute(select(Category)).scalars().all()}
+    cats = {
+        c.id: c
+        for c in db.execute(select(Category).where(Category.user_id == auth.user.id)).scalars().all()
+    }
     overall_item = None
     cat_items: list[BudgetItemOut] = []
     for b in rows:
@@ -156,7 +160,7 @@ def get_budgets(
 @router.put("/overall", response_model=BudgetItemOut)
 def upsert_overall_budget(
     payload: BudgetUpsert,
-    _auth: AuthContext = Depends(require_csrf),
+    auth: AuthContext = Depends(require_csrf),
     db: Session = Depends(get_db),
 ) -> BudgetItemOut:
     limit_paise = to_paise(payload.limit_amount)
@@ -164,6 +168,7 @@ def upsert_overall_budget(
         raise AppError("invalid_amount", "Budget limit must be greater than zero.", status.HTTP_400_BAD_REQUEST)
     row = db.execute(
         select(Budget).where(
+            Budget.user_id == auth.user.id,
             Budget.year == payload.year,
             Budget.month == payload.month,
             Budget.category_id.is_(None),
@@ -171,6 +176,7 @@ def upsert_overall_budget(
     ).scalar_one_or_none()
     if row is None:
         row = Budget(
+            user_id=auth.user.id,
             year=payload.year,
             month=payload.month,
             category_id=None,
@@ -185,7 +191,7 @@ def upsert_overall_budget(
         row.notes = payload.notes
     db.commit()
     db.refresh(row)
-    total_spent, _ = _month_expense_map(db, payload.year, payload.month)
+    total_spent, _ = _month_expense_map(db, auth.user.id, payload.year, payload.month)
     return _build_item(row, total_spent, None)
 
 
@@ -193,17 +199,18 @@ def upsert_overall_budget(
 def upsert_category_budget(
     category_id: str,
     payload: BudgetUpsert,
-    _auth: AuthContext = Depends(require_csrf),
+    auth: AuthContext = Depends(require_csrf),
     db: Session = Depends(get_db),
 ) -> BudgetItemOut:
     cat = db.get(Category, category_id)
-    if cat is None or cat.group_type != "expense":
+    if cat is None or cat.user_id != auth.user.id or cat.group_type != "expense":
         raise AppError("invalid_category", "Budgets apply to expense categories only.", status.HTTP_400_BAD_REQUEST)
     limit_paise = to_paise(payload.limit_amount)
     if limit_paise <= 0:
         raise AppError("invalid_amount", "Budget limit must be greater than zero.", status.HTTP_400_BAD_REQUEST)
     row = db.execute(
         select(Budget).where(
+            Budget.user_id == auth.user.id,
             Budget.year == payload.year,
             Budget.month == payload.month,
             Budget.category_id == category_id,
@@ -211,6 +218,7 @@ def upsert_category_budget(
     ).scalar_one_or_none()
     if row is None:
         row = Budget(
+            user_id=auth.user.id,
             year=payload.year,
             month=payload.month,
             category_id=category_id,
@@ -225,18 +233,18 @@ def upsert_category_budget(
         row.notes = payload.notes
     db.commit()
     db.refresh(row)
-    _, by_cat = _month_expense_map(db, payload.year, payload.month)
+    _, by_cat = _month_expense_map(db, auth.user.id, payload.year, payload.month)
     return _build_item(row, by_cat.get(category_id, 0), cat)
 
 
 @router.delete("/{budget_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_budget(
     budget_id: str,
-    _auth: AuthContext = Depends(require_csrf),
+    auth: AuthContext = Depends(require_csrf),
     db: Session = Depends(get_db),
 ) -> None:
     row = db.get(Budget, budget_id)
-    if row is None:
+    if row is None or row.user_id != auth.user.id:
         raise AppError("not_found", "Budget not found.", status.HTTP_404_NOT_FOUND)
     db.delete(row)
     db.commit()
@@ -247,7 +255,7 @@ def get_budget_history(
     year: int = Query(ge=2000, le=2100),
     month: int = Query(ge=1, le=12),
     months: int = Query(default=6, ge=1, le=24),
-    _auth: AuthContext = Depends(get_auth_context),
+    auth: AuthContext = Depends(get_auth_context),
     db: Session = Depends(get_db),
 ) -> list[BudgetHistoryPoint]:
     out: list[BudgetHistoryPoint] = []
@@ -256,9 +264,14 @@ def get_budget_history(
         idx = base + offset
         y, m = idx // 12, (idx % 12) + 1
         row = db.execute(
-            select(Budget).where(Budget.year == y, Budget.month == m, Budget.category_id.is_(None))
+            select(Budget).where(
+                Budget.user_id == auth.user.id,
+                Budget.year == y,
+                Budget.month == m,
+                Budget.category_id.is_(None),
+            )
         ).scalar_one_or_none()
-        spent, _ = _month_expense_map(db, y, m)
+        spent, _ = _month_expense_map(db, auth.user.id, y, m)
         limit_p = row.limit_paise if row else 0
         pct = round((spent / limit_p) * 100.0, 1) if limit_p > 0 else 0.0
         out.append(

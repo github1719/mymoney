@@ -99,34 +99,37 @@ router = APIRouter(tags=["recurring"])
 
 @router.get("/recurring")
 def list_recurring(
-    _auth: AuthContext = Depends(get_auth_context),
+    auth: AuthContext = Depends(get_auth_context),
     db: Session = Depends(get_db),
 ) -> list[dict]:
     rows = db.execute(
-        select(RecurringTransaction).order_by(RecurringTransaction.is_active.desc(), RecurringTransaction.next_due_date.asc())
+        select(RecurringTransaction)
+        .where(RecurringTransaction.user_id == auth.user.id)
+        .order_by(RecurringTransaction.is_active.desc(), RecurringTransaction.next_due_date.asc())
     ).scalars().all()
-    accounts = {a.id: a for a in db.execute(select(Account)).scalars().all()}
-    cats = {c.id: c for c in db.execute(select(Category)).scalars().all()}
+    accounts = {a.id: a for a in db.execute(select(Account).where(Account.user_id == auth.user.id)).scalars().all()}
+    cats = {c.id: c for c in db.execute(select(Category).where(Category.user_id == auth.user.id)).scalars().all()}
     return [_serialize(r, accounts, cats) for r in rows]
 
 
 @router.post("/recurring", status_code=status.HTTP_201_CREATED)
 def create_recurring(
     payload: RecurringCreate,
-    _auth: AuthContext = Depends(require_csrf),
+    auth: AuthContext = Depends(require_csrf),
     db: Session = Depends(get_db),
 ) -> dict:
     amount_paise = to_paise(payload.amount)
     if amount_paise <= 0:
         raise AppError("invalid_amount", "Amount must be greater than zero.", status.HTTP_400_BAD_REQUEST)
     acc = db.get(Account, payload.account_id)
-    if acc is None:
+    if acc is None or acc.user_id != auth.user.id:
         raise AppError("not_found", "Account not found.", status.HTTP_404_NOT_FOUND)
     if payload.transaction_type == "transfer" and (not payload.to_account_id or payload.to_account_id == payload.account_id):
         raise AppError("invalid_transfer", "Transfers require a distinct target account.", status.HTTP_400_BAD_REQUEST)
 
     start_dt = date.fromisoformat(payload.start_date)
     rule = RecurringTransaction(
+        user_id=auth.user.id,
         title=payload.title.strip(),
         transaction_type=payload.transaction_type,
         amount_paise=amount_paise,
@@ -147,8 +150,8 @@ def create_recurring(
     db.add(rule)
     db.commit()
     db.refresh(rule)
-    accounts = {a.id: a for a in db.execute(select(Account)).scalars().all()}
-    cats = {c.id: c for c in db.execute(select(Category)).scalars().all()}
+    accounts = {a.id: a for a in db.execute(select(Account).where(Account.user_id == auth.user.id)).scalars().all()}
+    cats = {c.id: c for c in db.execute(select(Category).where(Category.user_id == auth.user.id)).scalars().all()}
     return _serialize(rule, accounts, cats)
 
 
@@ -156,11 +159,11 @@ def create_recurring(
 def update_recurring(
     rule_id: str,
     payload: RecurringUpdate,
-    _auth: AuthContext = Depends(require_csrf),
+    auth: AuthContext = Depends(require_csrf),
     db: Session = Depends(get_db),
 ) -> dict:
     rule = db.get(RecurringTransaction, rule_id)
-    if rule is None:
+    if rule is None or rule.user_id != auth.user.id:
         raise AppError("not_found", "Recurring rule not found.", status.HTTP_404_NOT_FOUND)
     if payload.title is not None:
         rule.title = payload.title.strip()
@@ -180,19 +183,19 @@ def update_recurring(
     if payload.notes is not None:
         rule.notes = payload.notes
     db.commit()
-    accounts = {a.id: a for a in db.execute(select(Account)).scalars().all()}
-    cats = {c.id: c for c in db.execute(select(Category)).scalars().all()}
+    accounts = {a.id: a for a in db.execute(select(Account).where(Account.user_id == auth.user.id)).scalars().all()}
+    cats = {c.id: c for c in db.execute(select(Category).where(Category.user_id == auth.user.id)).scalars().all()}
     return _serialize(rule, accounts, cats)
 
 
 @router.delete("/recurring/{rule_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_recurring(
     rule_id: str,
-    _auth: AuthContext = Depends(require_csrf),
+    auth: AuthContext = Depends(require_csrf),
     db: Session = Depends(get_db),
 ) -> None:
     rule = db.get(RecurringTransaction, rule_id)
-    if rule is None:
+    if rule is None or rule.user_id != auth.user.id:
         raise AppError("not_found", "Recurring rule not found.", status.HTTP_404_NOT_FOUND)
     db.delete(rule)
     db.commit()
@@ -202,12 +205,12 @@ def delete_recurring(
 def post_recurring_occurrence(
     rule_id: str,
     occurrence_date: str | None = None,
-    _auth: AuthContext = Depends(require_csrf),
+    auth: AuthContext = Depends(require_csrf),
     db: Session = Depends(get_db),
 ) -> dict:
     """Convert a scheduled recurring occurrence into a posted transaction (duplicate-safe!)."""
     rule = db.get(RecurringTransaction, rule_id)
-    if rule is None:
+    if rule is None or rule.user_id != auth.user.id:
         raise AppError("not_found", "Recurring rule not found.", status.HTTP_404_NOT_FOUND)
     occ_str = occurrence_date or rule.next_due_date
 
@@ -230,6 +233,7 @@ def post_recurring_occurrence(
         subtype = "cc_payment" if dst_acc.account_type == "credit_card" else "account_transfer"
 
     tx = Transaction(
+        user_id=auth.user.id,
         transaction_type=rule.transaction_type,
         transfer_subtype=subtype,
         amount_paise=rule.amount_paise,
@@ -264,11 +268,11 @@ def post_recurring_occurrence(
 @router.post("/recurring/{rule_id}/skip")
 def skip_recurring_occurrence(
     rule_id: str,
-    _auth: AuthContext = Depends(require_csrf),
+    auth: AuthContext = Depends(require_csrf),
     db: Session = Depends(get_db),
 ) -> dict:
     rule = db.get(RecurringTransaction, rule_id)
-    if rule is None:
+    if rule is None or rule.user_id != auth.user.id:
         raise AppError("not_found", "Recurring rule not found.", status.HTTP_404_NOT_FOUND)
     next_dt = advance_date(
         date.fromisoformat(rule.next_due_date), rule.frequency, rule.interval, rule.day_of_month
@@ -285,7 +289,7 @@ def skip_recurring_occurrence(
 def get_financial_calendar(
     year: int = Query(ge=2000, le=2100),
     month: int = Query(ge=1, le=12),
-    _auth: AuthContext = Depends(get_auth_context),
+    auth: AuthContext = Depends(get_auth_context),
     db: Session = Depends(get_db),
 ) -> dict:
     """Financial calendar grouped by date showing completed vs scheduled entries."""
@@ -298,7 +302,12 @@ def get_financial_calendar(
     txs = list(
         db.execute(
             select(Transaction)
-            .where(Transaction.status == "posted", Transaction.tx_date >= start_str, Transaction.tx_date <= end_str)
+            .where(
+                Transaction.user_id == auth.user.id,
+                Transaction.status == "posted",
+                Transaction.tx_date >= start_str,
+                Transaction.tx_date <= end_str,
+            )
             .order_by(Transaction.tx_date.asc(), Transaction.occurred_at.asc())
         )
         .scalars()
@@ -318,7 +327,12 @@ def get_financial_calendar(
 
     # Project scheduled recurring occurrences in this month (skip already-posted ones!)
     rules = list(
-        db.execute(select(RecurringTransaction).where(RecurringTransaction.is_active.is_(True)))
+        db.execute(
+            select(RecurringTransaction).where(
+                RecurringTransaction.user_id == auth.user.id,
+                RecurringTransaction.is_active.is_(True),
+            )
+        )
         .scalars()
         .all()
     )

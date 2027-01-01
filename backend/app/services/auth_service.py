@@ -37,8 +37,14 @@ def _parse_iso(ts: str | None) -> datetime | None:
     return dt
 
 
-def _get_session_timeouts(db: Session, settings: Settings, is_remote: bool) -> tuple[int, int]:
-    app_settings = db.get(AppSettings, 1)
+def _get_session_timeouts(
+    db: Session, settings: Settings, is_remote: bool, user_id: str | None = None
+) -> tuple[int, int]:
+    app_settings = (
+        db.execute(select(AppSettings).where(AppSettings.user_id == user_id)).scalar_one_or_none()
+        if user_id
+        else None
+    )
     if app_settings is not None:
         idle = (
             app_settings.remote_session_idle_minutes
@@ -102,7 +108,7 @@ def create_session(
     token_hash = hash_session_token(raw_token)
     csrf_token = generate_csrf_token()
     now = utc_now()
-    _idle_minutes, max_hours = _get_session_timeouts(db, settings, is_remote)
+    _idle_minutes, max_hours = _get_session_timeouts(db, settings, is_remote, user_id=user.id)
     expires_at = (now + timedelta(hours=max_hours)).isoformat()
 
     session_row = UserSession(
@@ -122,6 +128,52 @@ def create_session(
     return session_row, raw_token
 
 
+def register_user(
+    db: Session,
+    settings: Settings,
+    *,
+    username: str,
+    display_name: str,
+    password: str,
+    pin: str | None,
+    device_label: str | None,
+    ip_address: str,
+    is_remote: bool,
+) -> tuple[User, UserSession, str]:
+    """Register a new user with isolated default categories/settings and start a session."""
+    norm_username = username.strip().lower()
+    existing = db.execute(select(User).where(User.username == norm_username)).scalar_one_or_none()
+    if existing is not None:
+        raise AppError(
+            code="duplicate_username",
+            message="That username is already taken.",
+            status_code=status.HTTP_409_CONFLICT,
+        )
+
+    user = User(
+        username=norm_username,
+        display_name=display_name.strip(),
+        password_hash=hash_password(password),
+        pin_hash=hash_pin(pin) if pin else None,
+        pin_enabled=bool(pin),
+    )
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+
+    seed_defaults(db, user_id=user.id)
+
+    session_row, raw_token = create_session(
+        db,
+        user,
+        settings,
+        device_label=device_label,
+        ip_address=ip_address,
+        is_remote=is_remote,
+    )
+    return user, session_row, raw_token
+
+
 def setup_owner(
     db: Session,
     settings: Settings,
@@ -138,32 +190,21 @@ def setup_owner(
     if is_initialized(db):
         raise AppError(
             code="already_initialized",
-            message="MyMoney is already configured. Please sign in.",
+            message="MyMoney is already configured. Please sign in or sign up.",
             status_code=status.HTTP_409_CONFLICT,
         )
 
-    seed_defaults(db)
-
-    user = User(
-        username=username.strip().lower(),
-        display_name=display_name.strip(),
-        password_hash=hash_password(password),
-        pin_hash=hash_pin(pin) if pin else None,
-        pin_enabled=bool(pin),
-    )
-    db.add(user)
-    db.commit()
-    db.refresh(user)
-
-    session_row, raw_token = create_session(
+    return register_user(
         db,
-        user,
         settings,
+        username=username,
+        display_name=display_name,
+        password=password,
+        pin=pin,
         device_label=device_label,
         ip_address=ip_address,
         is_remote=is_remote,
     )
-    return user, session_row, raw_token
 
 
 def authenticate_with_password(
@@ -222,16 +263,34 @@ def authenticate_with_pin(
     settings: Settings,
     *,
     pin: str,
+    username: str | None = None,
     device_label: str | None,
     ip_address: str,
     is_remote: bool,
 ) -> tuple[User, UserSession, str]:
-    """Verify owner PIN when enabled and issue a session."""
-    user = get_primary_user(db)
+    """Verify user PIN when enabled and issue a session."""
+    if username and username.strip():
+        user = db.execute(
+            select(User).where(User.username == username.strip().lower())
+        ).scalar_one_or_none()
+    else:
+        pin_users = list(
+            db.execute(select(User).where(User.pin_enabled.is_(True), User.pin_hash.is_not(None)))
+            .scalars()
+            .all()
+        )
+        if len(pin_users) > 1:
+            raise AppError(
+                code="username_required",
+                message="Please enter your username to unlock with PIN.",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+        user = pin_users[0] if pin_users else None
+
     if user is None or not user.pin_enabled or not user.pin_hash:
         raise AppError(
             code="pin_not_enabled",
-            message="Quick PIN login is not enabled.",
+            message="Quick PIN login is not enabled for this account.",
             status_code=status.HTTP_400_BAD_REQUEST,
         )
 
@@ -279,7 +338,9 @@ def resolve_active_session(
     now = utc_now()
     expires_at = _parse_iso(session_row.expires_at)
     last_seen = _parse_iso(session_row.last_seen_at)
-    idle_minutes, _max_hours = _get_session_timeouts(db, settings, session_row.is_remote)
+    idle_minutes, _max_hours = _get_session_timeouts(
+        db, settings, session_row.is_remote, user_id=session_row.user_id
+    )
 
     if expires_at and now >= expires_at:
         session_row.revoked_at = now.isoformat()

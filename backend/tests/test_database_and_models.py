@@ -20,6 +20,7 @@ from app.models import (
     Investment,
     RecurringTransaction,
     Transaction,
+    User,
 )
 
 
@@ -72,7 +73,7 @@ def test_seed_defaults_is_idempotent(db_session: Session):
     assert second["created_categories"] == 0
     assert second["created_aliases"] == 0
 
-    assert db_session.get(AppSettings, 1) is not None
+    assert db_session.execute(select(AppSettings)).scalar_one_or_none() is not None
     expense_count = len(
         db_session.execute(select(Category).where(Category.group_type == "expense")).scalars().all()
     )
@@ -94,8 +95,12 @@ def test_seed_defaults_is_idempotent(db_session: Session):
 
 
 def test_duplicate_category_rejected_within_same_group(db_session: Session):
-    seed_defaults(db_session)
+    u = User(username="cattest", password_hash="hash")
+    db_session.add(u)
+    db_session.commit()
+    seed_defaults(db_session, user_id=u.id)
     dup = Category(
+        user_id=u.id,
         group_type="expense",
         name="groceries",
         normalized_name="groceries",
@@ -109,6 +114,7 @@ def test_duplicate_category_rejected_within_same_group(db_session: Session):
     # Same name in different group ("Other" exists in all 3; test custom across groups)
     db_session.add(
         Category(
+            user_id=u.id,
             group_type="expense",
             name="Education Fund",
             normalized_name="education fund",
@@ -117,6 +123,7 @@ def test_duplicate_category_rejected_within_same_group(db_session: Session):
     )
     db_session.add(
         Category(
+            user_id=u.id,
             group_type="investment",
             name="Education Fund",
             normalized_name="education fund",
@@ -197,10 +204,13 @@ def test_recurring_duplicate_occurrence_prevented(db_session: Session):
 
 
 def test_overall_monthly_budget_unique_per_month(db_session: Session):
-    db_session.add(Budget(year=2026, month=12, category_id=None, limit_paise=5000000))
+    u = User(username="budgettest", password_hash="hash")
+    db_session.add(u)
+    db_session.commit()
+    db_session.add(Budget(user_id=u.id, year=2026, month=12, category_id=None, limit_paise=5000000))
     db_session.commit()
 
-    db_session.add(Budget(year=2026, month=12, category_id=None, limit_paise=6000000))
+    db_session.add(Budget(user_id=u.id, year=2026, month=12, category_id=None, limit_paise=6000000))
     with pytest.raises(IntegrityError):
         db_session.commit()
     db_session.rollback()

@@ -21,10 +21,11 @@ from app.services.investment_service import portfolio_summary
 router = APIRouter(prefix="/reports", tags=["reports"])
 
 
-def _fetch_txs(db: Session, start_date: str, end_date: str) -> list[Transaction]:
+def _fetch_txs(db: Session, user_id: str, start_date: str, end_date: str) -> list[Transaction]:
     return list(
         db.execute(
             select(Transaction).where(
+                Transaction.user_id == user_id,
                 Transaction.status == "posted",
                 Transaction.tx_date >= start_date,
                 Transaction.tx_date <= end_date,
@@ -39,17 +40,18 @@ def _fetch_txs(db: Session, start_date: str, end_date: str) -> list[Transaction]
 def get_reports_overview(
     year: int = Query(ge=2000, le=2100),
     month: int = Query(ge=1, le=12),
-    _auth: AuthContext = Depends(get_auth_context),
+    auth: AuthContext = Depends(get_auth_context),
     db: Session = Depends(get_db),
 ) -> dict:
     """Comprehensive period analytics payload powering all Reports tabs."""
+    uid = auth.user.id
     last_day = calendar.monthrange(year, month)[1]
     m_start = f"{year:04d}-{month:02d}-01"
     m_end = f"{year:04d}-{month:02d}-{last_day:02d}"
     y_start = f"{year:04d}-01-01"
     y_end = f"{year:04d}-12-31"
 
-    year_txs = _fetch_txs(db, y_start, y_end)
+    year_txs = _fetch_txs(db, uid, y_start, y_end)
     month_txs = [t for t in year_txs if m_start <= t.tx_date <= m_end]
 
     # Daily spending for selected month
@@ -70,7 +72,7 @@ def get_reports_overview(
     # Weekly spending (last 8 weeks ending month_end)
     end_dt = date.fromisoformat(m_end)
     w_start_dt = end_dt - timedelta(days=55)
-    week_txs = _fetch_txs(db, w_start_dt.isoformat(), end_dt.isoformat())
+    week_txs = _fetch_txs(db, uid, w_start_dt.isoformat(), end_dt.isoformat())
     weekly_buckets: dict[int, list[Transaction]] = defaultdict(list)
     for t in week_txs:
         td = date.fromisoformat(t.tx_date)
@@ -110,7 +112,10 @@ def get_reports_overview(
         )
 
     # Category-wise spending (month + year, split-aware)
-    cats = {c.id: c for c in db.execute(select(Category)).scalars().all()}
+    cats = {
+        c.id: c
+        for c in db.execute(select(Category).where(Category.user_id == uid)).scalars().all()
+    }
     split_ids = [t.id for t in year_txs if t.is_split]
     splits_map: dict[str, list[TransactionSplit]] = defaultdict(list)
     if split_ids:
@@ -147,13 +152,19 @@ def get_reports_overview(
     # Previous month comparison
     prev_y, prev_m = (year - 1, 12) if month == 1 else (year, month - 1)
     p_last = calendar.monthrange(prev_y, prev_m)[1]
-    prev_txs = _fetch_txs(db, f"{prev_y:04d}-{prev_m:02d}-01", f"{prev_y:04d}-{prev_m:02d}-{p_last:02d}")
+    prev_txs = _fetch_txs(
+        db, uid, f"{prev_y:04d}-{prev_m:02d}-01", f"{prev_y:04d}-{prev_m:02d}-{p_last:02d}"
+    )
     cur_d = compute_monthly_tx_deltas(month_txs)
     prev_d = compute_monthly_tx_deltas(prev_txs)
 
     # Account summary
-    balances = compute_account_balances(db, include_archived=True)
-    accounts = list(db.execute(select(Account).order_by(Account.sort_order.asc())).scalars().all())
+    balances = compute_account_balances(db, user_id=uid, include_archived=True)
+    accounts = list(
+        db.execute(select(Account).where(Account.user_id == uid).order_by(Account.sort_order.asc()))
+        .scalars()
+        .all()
+    )
     tx_count_by_acc: dict[str, int] = defaultdict(int)
     for t in year_txs:
         tx_count_by_acc[t.account_id] += 1
@@ -184,5 +195,5 @@ def get_reports_overview(
         "category_breakdown_month": _cat_breakdown(month_txs),
         "category_breakdown_year": _cat_breakdown(year_txs),
         "accounts": account_summary,
-        "investments": portfolio_summary(db).model_dump(),
+        "investments": portfolio_summary(db, uid).model_dump(),
     }

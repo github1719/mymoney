@@ -38,13 +38,14 @@ def list_transactions(
     max_amount: str | None = Query(default=None),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=200),
-    _auth: AuthContext = Depends(get_auth_context),
+    auth: AuthContext = Depends(get_auth_context),
     db: Session = Depends(get_db),
 ) -> TransactionListResponse:
     min_p = to_paise(min_amount) if min_amount else None
     max_p = to_paise(max_amount) if max_amount else None
     return transaction_service.list_transactions(
         db,
+        user_id=auth.user.id,
         search=search,
         transaction_type=transaction_type,
         category_id=category_id,
@@ -62,29 +63,31 @@ def list_transactions(
 @router.post("/quick-suggest", response_model=QuickSuggestResponse)
 def quick_suggest(
     payload: QuickSuggestRequest,
-    _auth: AuthContext = Depends(get_auth_context),
+    auth: AuthContext = Depends(get_auth_context),
     db: Session = Depends(get_db),
 ) -> QuickSuggestResponse:
-    return transaction_service.quick_suggest(db, payload.description, payload.transaction_type)
+    return transaction_service.quick_suggest(
+        db, auth.user.id, payload.description, payload.transaction_type
+    )
 
 
 @router.post("", response_model=TransactionOut, status_code=status.HTTP_201_CREATED)
 def create_transaction(
     payload: TransactionCreate,
-    _auth: AuthContext = Depends(require_csrf),
+    auth: AuthContext = Depends(require_csrf),
     db: Session = Depends(get_db),
 ) -> TransactionOut:
-    return transaction_service.create_transaction(db, payload)
+    return transaction_service.create_transaction(db, auth.user.id, payload)
 
 
 @router.get("/{tx_id}", response_model=TransactionOut)
 def get_transaction(
     tx_id: str,
-    _auth: AuthContext = Depends(get_auth_context),
+    auth: AuthContext = Depends(get_auth_context),
     db: Session = Depends(get_db),
 ) -> TransactionOut:
     tx = db.get(Transaction, tx_id)
-    if tx is None:
+    if tx is None or tx.user_id != auth.user.id:
         raise AppError("not_found", "Transaction not found.", status.HTTP_404_NOT_FOUND)
     return transaction_service.serialize_transactions(db, [tx])[0]
 
@@ -93,16 +96,16 @@ def get_transaction(
 def update_transaction(
     tx_id: str,
     payload: TransactionUpdate,
-    _auth: AuthContext = Depends(require_csrf),
+    auth: AuthContext = Depends(require_csrf),
     db: Session = Depends(get_db),
 ) -> TransactionOut:
-    return transaction_service.update_transaction(db, tx_id, payload)
+    return transaction_service.update_transaction(db, auth.user.id, tx_id, payload)
 
 
 @router.delete("/{tx_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_transaction(
     tx_id: str,
-    _auth: AuthContext = Depends(require_csrf),
+    auth: AuthContext = Depends(require_csrf),
     db: Session = Depends(get_db),
 ) -> None:
-    transaction_service.delete_transaction(db, tx_id)
+    transaction_service.delete_transaction(db, auth.user.id, tx_id)

@@ -53,8 +53,6 @@ def run_migrations_online() -> None:
         prefix="sqlalchemy.",
         poolclass=pool.NullPool,
     )
-    if is_sqlite:
-        event.listen(connectable, "connect", _set_sqlite_fk)
 
     with connectable.connect() as connection:
         context.configure(

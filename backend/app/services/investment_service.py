@@ -71,18 +71,28 @@ def _serialize_tx(row: InvestmentTransaction) -> InvestmentTxOut:
     )
 
 
-def list_investments(db: Session, *, include_archived: bool = False) -> list[InvestmentOut]:
-    stmt = select(Investment).order_by(Investment.name.asc())
+def _get_owned_investment(db: Session, user_id: str, inv_id: str) -> Investment:
+    inv = db.get(Investment, inv_id)
+    if inv is None or inv.user_id != user_id:
+        raise AppError("not_found", "Investment not found.", status.HTTP_404_NOT_FOUND)
+    return inv
+
+
+def list_investments(db: Session, *, user_id: str, include_archived: bool = False) -> list[InvestmentOut]:
+    stmt = select(Investment).where(Investment.user_id == user_id).order_by(Investment.name.asc())
     if not include_archived:
         stmt = stmt.where(Investment.is_archived.is_(False))
     rows = list(db.execute(stmt).scalars().all())
-    cats = {c.id: c for c in db.execute(select(Category)).scalars().all()}
+    cats = {
+        c.id: c
+        for c in db.execute(select(Category).where(Category.user_id == user_id)).scalars().all()
+    }
     return [_serialize_inv(r, cats.get(r.category_id)) for r in rows]
 
 
-def create_investment(db: Session, payload: InvestmentCreate) -> InvestmentOut:
+def create_investment(db: Session, user_id: str, payload: InvestmentCreate) -> InvestmentOut:
     cat = db.get(Category, payload.category_id)
-    if cat is None or cat.group_type != "investment":
+    if cat is None or cat.user_id != user_id or cat.group_type != "investment":
         raise AppError("invalid_category", "Select a valid investment category.", status.HTTP_400_BAD_REQUEST)
 
     invested_paise = max(0, to_paise(payload.invested_amount)) if payload.invested_amount else 0
@@ -91,6 +101,7 @@ def create_investment(db: Session, payload: InvestmentCreate) -> InvestmentOut:
 
     now_iso = utc_now_iso()
     inv = Investment(
+        user_id=user_id,
         name=payload.name.strip(),
         category_id=cat.id,
         institution=payload.institution.strip() if payload.institution else None,
@@ -108,9 +119,10 @@ def create_investment(db: Session, payload: InvestmentCreate) -> InvestmentOut:
         linked_tx_id = None
         if payload.funding_account_id:
             acc = db.get(Account, payload.funding_account_id)
-            if acc is None:
+            if acc is None or acc.user_id != user_id:
                 raise AppError("not_found", "Funding account not found.", status.HTTP_404_NOT_FOUND)
             ledger = Transaction(
+                user_id=user_id,
                 transaction_type="investment",
                 amount_paise=invested_paise,
                 tx_date=payload.investment_date,
@@ -143,15 +155,13 @@ def create_investment(db: Session, payload: InvestmentCreate) -> InvestmentOut:
     return _serialize_inv(inv, cat)
 
 
-def update_investment(db: Session, inv_id: str, payload: InvestmentUpdate) -> InvestmentOut:
-    inv = db.get(Investment, inv_id)
-    if inv is None:
-        raise AppError("not_found", "Investment not found.", status.HTTP_404_NOT_FOUND)
+def update_investment(db: Session, user_id: str, inv_id: str, payload: InvestmentUpdate) -> InvestmentOut:
+    inv = _get_owned_investment(db, user_id, inv_id)
     if payload.name is not None:
         inv.name = payload.name.strip()
     if payload.category_id is not None:
         cat = db.get(Category, payload.category_id)
-        if cat is None or cat.group_type != "investment":
+        if cat is None or cat.user_id != user_id or cat.group_type != "investment":
             raise AppError("invalid_category", "Select a valid investment category.", status.HTTP_400_BAD_REQUEST)
         inv.category_id = cat.id
     if payload.institution is not None:
@@ -167,10 +177,8 @@ def update_investment(db: Session, inv_id: str, payload: InvestmentUpdate) -> In
     return _serialize_inv(inv, db.get(Category, inv.category_id))
 
 
-def update_valuation(db: Session, inv_id: str, payload: ValuationUpdate) -> InvestmentOut:
-    inv = db.get(Investment, inv_id)
-    if inv is None:
-        raise AppError("not_found", "Investment not found.", status.HTTP_404_NOT_FOUND)
+def update_valuation(db: Session, user_id: str, inv_id: str, payload: ValuationUpdate) -> InvestmentOut:
+    inv = _get_owned_investment(db, user_id, inv_id)
     val_paise = to_paise(payload.current_value)
     if val_paise < 0:
         raise AppError("invalid_amount", "Valuation cannot be negative.", status.HTTP_400_BAD_REQUEST)
@@ -193,20 +201,16 @@ def update_valuation(db: Session, inv_id: str, payload: ValuationUpdate) -> Inve
     return _serialize_inv(inv, db.get(Category, inv.category_id))
 
 
-def set_archived(db: Session, inv_id: str, archived: bool) -> InvestmentOut:
-    inv = db.get(Investment, inv_id)
-    if inv is None:
-        raise AppError("not_found", "Investment not found.", status.HTTP_404_NOT_FOUND)
+def set_archived(db: Session, user_id: str, inv_id: str, archived: bool) -> InvestmentOut:
+    inv = _get_owned_investment(db, user_id, inv_id)
     inv.is_archived = archived
     db.commit()
     db.refresh(inv)
     return _serialize_inv(inv, db.get(Category, inv.category_id))
 
 
-def record_investment_tx(db: Session, inv_id: str, payload: InvestmentTxCreate) -> InvestmentTxOut:
-    inv = db.get(Investment, inv_id)
-    if inv is None:
-        raise AppError("not_found", "Investment not found.", status.HTTP_404_NOT_FOUND)
+def record_investment_tx(db: Session, user_id: str, inv_id: str, payload: InvestmentTxCreate) -> InvestmentTxOut:
+    inv = _get_owned_investment(db, user_id, inv_id)
     if payload.idempotency_key:
         existing = db.execute(
             select(InvestmentTransaction).where(
@@ -225,7 +229,7 @@ def record_investment_tx(db: Session, inv_id: str, payload: InvestmentTxCreate) 
     linked_tx_id: str | None = None
     if payload.record_account_cashflow and payload.funding_account_id and payload.tx_type in {"buy", "sip", "sell", "dividend"}:
         acc = db.get(Account, payload.funding_account_id)
-        if acc is None:
+        if acc is None or acc.user_id != user_id:
             raise AppError("not_found", "Funding account not found.", status.HTTP_404_NOT_FOUND)
         if payload.tx_type in {"buy", "sip"}:
             ledger_type = "investment"
@@ -234,6 +238,7 @@ def record_investment_tx(db: Session, inv_id: str, payload: InvestmentTxCreate) 
             ledger_type = "income"
             ledger_desc = f"{payload.tx_type.title()}: {inv.name}"
         ledger = Transaction(
+            user_id=user_id,
             transaction_type=ledger_type,
             amount_paise=amount_paise,
             tx_date=payload.tx_date,
@@ -280,7 +285,8 @@ def record_investment_tx(db: Session, inv_id: str, payload: InvestmentTxCreate) 
     return _serialize_tx(row)
 
 
-def list_investment_transactions(db: Session, inv_id: str) -> list[InvestmentTxOut]:
+def list_investment_transactions(db: Session, user_id: str, inv_id: str) -> list[InvestmentTxOut]:
+    _get_owned_investment(db, user_id, inv_id)
     rows = (
         db.execute(
             select(InvestmentTransaction)
@@ -293,11 +299,11 @@ def list_investment_transactions(db: Session, inv_id: str) -> list[InvestmentTxO
     return [_serialize_tx(r) for r in rows]
 
 
-def delete_investment_tx(db: Session, tx_id: str) -> None:
+def delete_investment_tx(db: Session, user_id: str, tx_id: str) -> None:
     row = db.get(InvestmentTransaction, tx_id)
     if row is None:
         raise AppError("not_found", "Investment transaction not found.", status.HTTP_404_NOT_FOUND)
-    inv = db.get(Investment, row.investment_id)
+    inv = _get_owned_investment(db, user_id, row.investment_id)
     if inv is not None:
         if row.tx_type in {"buy", "sip"}:
             inv.invested_paise = max(0, inv.invested_paise - row.amount_paise)
@@ -315,11 +321,18 @@ def delete_investment_tx(db: Session, tx_id: str) -> None:
     db.commit()
 
 
-def portfolio_summary(db: Session) -> InvestmentPortfolioSummary:
+def portfolio_summary(db: Session, user_id: str) -> InvestmentPortfolioSummary:
     holdings = list(
-        db.execute(select(Investment).where(Investment.is_archived.is_(False))).scalars().all()
+        db.execute(
+            select(Investment).where(Investment.user_id == user_id, Investment.is_archived.is_(False))
+        )
+        .scalars()
+        .all()
     )
-    cats = {c.id: c for c in db.execute(select(Category)).scalars().all()}
+    cats = {
+        c.id: c
+        for c in db.execute(select(Category).where(Category.user_id == user_id)).scalars().all()
+    }
     total_inv = sum(h.invested_paise for h in holdings)
     has_val = any(h.current_value_paise is not None for h in holdings)
     eff_total = sum(

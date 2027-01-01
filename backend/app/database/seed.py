@@ -242,20 +242,22 @@ DEFAULT_CATEGORIES: list[dict[str, object]] = [
 ]
 
 
-def seed_defaults(db: Session) -> dict[str, int]:
-    """Ensure singleton AppSettings and default INR categories/aliases exist.
+def seed_defaults(db: Session, user_id: str | None = None) -> dict[str, int]:
+    """Ensure per-user AppSettings and default INR categories/aliases exist.
 
-    Safe to call repeatedly on every startup; existing user customizations are preserved.
+    Safe to call repeatedly; existing user customizations are preserved.
     """
     settings = get_settings()
     created_categories = 0
     created_aliases = 0
 
-    existing_app_settings = db.get(AppSettings, 1)
+    existing_app_settings = db.execute(
+        select(AppSettings).where(AppSettings.user_id == user_id)
+    ).scalar_one_or_none()
     if existing_app_settings is None:
         db.add(
             AppSettings(
-                id=1,
+                user_id=user_id,
                 currency_code=settings.default_currency,
                 currency_symbol=settings.default_currency_symbol,
                 timezone=settings.default_timezone,
@@ -276,6 +278,7 @@ def seed_defaults(db: Session) -> dict[str, int]:
 
         category = db.execute(
             select(Category).where(
+                Category.user_id == user_id,
                 Category.group_type == group_type,
                 Category.normalized_name == norm_name,
             )
@@ -283,6 +286,7 @@ def seed_defaults(db: Session) -> dict[str, int]:
 
         if category is None:
             category = Category(
+                user_id=user_id,
                 group_type=group_type,
                 name=name,
                 normalized_name=norm_name,

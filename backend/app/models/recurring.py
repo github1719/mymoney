@@ -28,10 +28,13 @@ class RecurringTransaction(Base):
             "day_of_month IS NULL OR (day_of_month BETWEEN 1 AND 31)",
             name="valid_day_of_month",
         ),
-        Index("ix_recurring_next_due", "is_active", "next_due_date"),
+        Index("ix_recurring_user_next_due", "user_id", "is_active", "next_due_date"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    user_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=True
+    )
     title: Mapped[str] = mapped_column(String(140), nullable=False)
     transaction_type: Mapped[str] = mapped_column(String(20), nullable=False)
     amount_paise: Mapped[int] = mapped_column(Integer, nullable=False)

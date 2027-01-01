@@ -173,7 +173,7 @@ _FILLER_RE = re.compile(
 )
 
 
-def parse_voice_transcript(db: Session, transcript: str) -> dict[str, Any]:
+def parse_voice_transcript(db: Session, user_id: str, transcript: str) -> dict[str, Any]:
     """Deterministically parse a spoken transaction phrase into pre-filled form fields."""
     raw = " ".join(transcript.strip().split())
     lower = f" {raw.lower()} "
@@ -235,7 +235,7 @@ def parse_voice_transcript(db: Session, transcript: str) -> dict[str, Any]:
         desc = raw[:100]
 
     # 6. Match category using existing offline alias engine!
-    suggestion = transaction_service.quick_suggest(db, f"{desc} {raw}", tx_type)
+    suggestion = transaction_service.quick_suggest(db, user_id, f"{desc} {raw}", tx_type)
 
     return {
         "transcript": raw,

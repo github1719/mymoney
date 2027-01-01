@@ -41,7 +41,7 @@ class Transaction(Base):
             "transaction_type != 'transfer' OR (to_account_id IS NOT NULL AND to_account_id != account_id)",
             name="transfer_requires_distinct_target",
         ),
-        Index("ix_transactions_date_type", "tx_date", "transaction_type"),
+        Index("ix_transactions_user_date_type", "user_id", "tx_date", "transaction_type"),
         Index("ix_transactions_account_date", "account_id", "tx_date"),
         Index("ix_transactions_to_account_date", "to_account_id", "tx_date"),
         Index("ix_transactions_category_date", "category_id", "tx_date"),
@@ -61,6 +61,9 @@ class Transaction(Base):
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    user_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=True
+    )
     transaction_type: Mapped[str] = mapped_column(String(20), nullable=False)
     transfer_subtype: Mapped[str | None] = mapped_column(String(24), nullable=True)
     amount_paise: Mapped[int] = mapped_column(Integer, nullable=False)

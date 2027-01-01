@@ -18,7 +18,7 @@ from app.models.investment import Investment
 from app.models.transaction import Transaction, TransactionSplit
 
 
-def _authenticate(client: TestClient) -> None:
+def _authenticate(client: TestClient) -> str:
     login_rate_limiter.reset()
     res = client.post(
         "/api/v1/auth/setup",
@@ -29,11 +29,14 @@ def _authenticate(client: TestClient) -> None:
         },
     )
     assert res.status_code == 201
+    return res.json()["user"]["id"]
 
 
-def _get_cat(db: Session, group: str, name: str) -> Category:
+def _get_cat(db: Session, user_id: str, group: str, name: str) -> Category:
     return db.execute(
-        select(Category).where(Category.group_type == group, Category.name == name)
+        select(Category).where(
+            Category.user_id == user_id, Category.group_type == group, Category.name == name
+        )
     ).scalar_one()
 
 
@@ -43,28 +46,30 @@ def test_dashboard_requires_auth(client: TestClient):
 
 
 def test_dashboard_financial_rules_and_isolation(client: TestClient, db_session: Session):
-    _authenticate(client)
-    seed_defaults(db_session)
+    uid = _authenticate(client)
 
-    salary_cat = _get_cat(db_session, "income", "Salary")
-    groc_cat = _get_cat(db_session, "expense", "Groceries")
-    food_cat = _get_cat(db_session, "expense", "Food")
-    petrol_cat = _get_cat(db_session, "expense", "Petrol")
-    sip_cat = _get_cat(db_session, "investment", "SIP")
+    salary_cat = _get_cat(db_session, uid, "income", "Salary")
+    groc_cat = _get_cat(db_session, uid, "expense", "Groceries")
+    food_cat = _get_cat(db_session, uid, "expense", "Food")
+    petrol_cat = _get_cat(db_session, uid, "expense", "Petrol")
+    sip_cat = _get_cat(db_session, uid, "investment", "SIP")
 
     bank = Account(
+        user_id=uid,
         name="HDFC Savings",
         account_type="savings",
         opening_balance_paise=10000000,  # ₹1,00,000
         opening_balance_date="2026-01-01",
     )
     upi = Account(
+        user_id=uid,
         name="UPI Wallet",
         account_type="upi",
         opening_balance_paise=500000,  # ₹5,000
         opening_balance_date="2026-01-01",
     )
     cc = Account(
+        user_id=uid,
         name="ICICI Amazon Card",
         account_type="credit_card",
         opening_balance_paise=0,
@@ -76,12 +81,13 @@ def test_dashboard_financial_rules_and_isolation(client: TestClient, db_session:
 
     # Monthly overall budget: ₹20,000 (alert at 80%)
     db_session.add(
-        Budget(year=2026, month=12, category_id=None, limit_paise=2000000, alert_threshold_pct=80)
+        Budget(user_id=uid, year=2026, month=12, category_id=None, limit_paise=2000000, alert_threshold_pct=80)
     )
 
     # 1. Salary income: ₹95,000 -> bank
     db_session.add(
         Transaction(
+            user_id=uid,
             transaction_type="income",
             amount_paise=9500000,
             tx_date="2026-12-01",
@@ -95,6 +101,7 @@ def test_dashboard_financial_rules_and_isolation(client: TestClient, db_session:
     # 2. Credit card purchase (counts as household expense!): ₹4,000 Petrol
     db_session.add(
         Transaction(
+            user_id=uid,
             transaction_type="expense",
             amount_paise=400000,
             tx_date="2026-12-05",
@@ -108,6 +115,7 @@ def test_dashboard_financial_rules_and_isolation(client: TestClient, db_session:
     # 3. Credit card bill payment (settlement transfer — MUST NOT duplicate expense!)
     db_session.add(
         Transaction(
+            user_id=uid,
             transaction_type="transfer",
             transfer_subtype="cc_payment",
             amount_paise=250000,
@@ -122,6 +130,7 @@ def test_dashboard_financial_rules_and_isolation(client: TestClient, db_session:
     # 4. Internal transfer bank -> UPI (NOT income, NOT expense)
     db_session.add(
         Transaction(
+            user_id=uid,
             transaction_type="transfer",
             transfer_subtype="account_transfer",
             amount_paise=1000000,
@@ -136,6 +145,7 @@ def test_dashboard_financial_rules_and_isolation(client: TestClient, db_session:
     # 5. Investment SIP: ₹15,000 (MUST NOT count as household expense or budget!)
     db_session.add(
         Transaction(
+            user_id=uid,
             transaction_type="investment",
             amount_paise=1500000,
             tx_date="2026-12-07",
@@ -148,6 +158,7 @@ def test_dashboard_financial_rules_and_isolation(client: TestClient, db_session:
     )
     # 6. Split expense: ₹1,500 (₹1,000 Groceries + ₹500 Food)
     split_tx = Transaction(
+        user_id=uid,
         transaction_type="expense",
         amount_paise=150000,
         tx_date="2026-12-08",
@@ -172,6 +183,7 @@ def test_dashboard_financial_rules_and_isolation(client: TestClient, db_session:
     # 7. Refund: ₹500 on Groceries (reduces net expense without inflating income!)
     db_session.add(
         Transaction(
+            user_id=uid,
             transaction_type="refund",
             amount_paise=50000,
             tx_date="2026-12-09",
@@ -185,6 +197,7 @@ def test_dashboard_financial_rules_and_isolation(client: TestClient, db_session:
     # 8. Investment holding with manual valuation
     db_session.add(
         Investment(
+            user_id=uid,
             name="Parag Parikh Flexi Cap",
             category_id=sip_cat.id,
             invested_paise=5000000,
@@ -253,15 +266,15 @@ def test_dashboard_financial_rules_and_isolation(client: TestClient, db_session:
 
 
 def test_today_expense_uses_ist_timezone(client: TestClient, db_session: Session):
-    _authenticate(client)
-    seed_defaults(db_session)
+    uid = _authenticate(client)
     today_ist = datetime.now(ZoneInfo("Asia/Kolkata")).strftime("%Y-%m-%d")
 
-    acc = Account(name="Cash", account_type="cash", opening_balance_date="2026-01-01")
+    acc = Account(user_id=uid, name="Cash", account_type="cash", opening_balance_date="2026-01-01")
     db_session.add(acc)
     db_session.flush()
     db_session.add(
         Transaction(
+            user_id=uid,
             transaction_type="expense",
             amount_paise=30000,
             tx_date=today_ist,

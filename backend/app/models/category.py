@@ -18,11 +18,14 @@ class Category(Base):
             "group_type IN ('expense', 'income', 'investment')",
             name="valid_group_type",
         ),
-        UniqueConstraint("group_type", "normalized_name", name="group_normalized_name"),
-        Index("ix_categories_group_sort", "group_type", "sort_order"),
+        UniqueConstraint("user_id", "group_type", "normalized_name", name="user_group_normalized_name"),
+        Index("ix_categories_user_group_sort", "user_id", "group_type", "sort_order"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    user_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=True
+    )
     group_type: Mapped[str] = mapped_column(String(16), nullable=False)
     name: Mapped[str] = mapped_column(String(80), nullable=False)
     normalized_name: Mapped[str] = mapped_column(String(80), nullable=False)

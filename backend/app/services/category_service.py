@@ -23,21 +23,29 @@ def _slugify(value: str) -> str:
     return slug or "category"
 
 
-def _usage_counts(db: Session) -> dict[str, int]:
+def _usage_counts(db: Session, user_id: str) -> dict[str, int]:
     counts: dict[str, int] = {}
     for model, col in [
         (Transaction, Transaction.category_id),
-        (TransactionSplit, TransactionSplit.category_id),
         (Budget, Budget.category_id),
         (Investment, Investment.category_id),
         (RecurringTransaction, RecurringTransaction.category_id),
     ]:
         rows = db.execute(
-            select(col, func.count()).where(col.is_not(None)).group_by(col)
+            select(col, func.count()).where(model.user_id == user_id, col.is_not(None)).group_by(col)
         ).all()
         for cid, cnt in rows:
             if cid:
                 counts[cid] = counts.get(cid, 0) + int(cnt)
+    split_rows = db.execute(
+        select(TransactionSplit.category_id, func.count())
+        .join(Transaction, TransactionSplit.transaction_id == Transaction.id)
+        .where(Transaction.user_id == user_id)
+        .group_by(TransactionSplit.category_id)
+    ).all()
+    for cid, cnt in split_rows:
+        if cid:
+            counts[cid] = counts.get(cid, 0) + int(cnt)
     return counts
 
 
@@ -62,11 +70,16 @@ def _serialize(cat: Category, usage_count: int) -> CategoryOut:
 def list_categories(
     db: Session,
     *,
+    user_id: str,
     group_type: str | None = None,
     include_archived: bool = False,
     include_inactive: bool = True,
 ) -> list[CategoryOut]:
-    stmt = select(Category).order_by(Category.group_type.asc(), Category.sort_order.asc(), Category.name.asc())
+    stmt = (
+        select(Category)
+        .where(Category.user_id == user_id)
+        .order_by(Category.group_type.asc(), Category.sort_order.asc(), Category.name.asc())
+    )
     if group_type:
         stmt = stmt.where(Category.group_type == group_type)
     if not include_archived:
@@ -74,14 +87,15 @@ def list_categories(
     if not include_inactive:
         stmt = stmt.where(Category.is_active.is_(True))
     rows = list(db.execute(stmt).scalars().all())
-    counts = _usage_counts(db)
+    counts = _usage_counts(db, user_id)
     return [_serialize(c, counts.get(c.id, 0)) for c in rows]
 
 
 def _ensure_unique_name(
-    db: Session, group_type: str, norm_name: str, exclude_id: str | None = None
+    db: Session, user_id: str, group_type: str, norm_name: str, exclude_id: str | None = None
 ) -> None:
     stmt = select(Category).where(
+        Category.user_id == user_id,
         Category.group_type == group_type,
         Category.normalized_name == norm_name,
     )
@@ -95,17 +109,19 @@ def _ensure_unique_name(
         )
 
 
-def create_category(db: Session, payload: CategoryCreate) -> CategoryOut:
+def create_category(db: Session, user_id: str, payload: CategoryCreate) -> CategoryOut:
     norm = normalize_text(payload.name)
-    _ensure_unique_name(db, payload.group_type, norm)
+    _ensure_unique_name(db, user_id, payload.group_type, norm)
 
     max_order = db.execute(
         select(func.coalesce(func.max(Category.sort_order), -1)).where(
-            Category.group_type == payload.group_type
+            Category.user_id == user_id,
+            Category.group_type == payload.group_type,
         )
     ).scalar_one()
 
     cat = Category(
+        user_id=user_id,
         group_type=payload.group_type,
         name=payload.name.strip(),
         normalized_name=norm,
@@ -134,14 +150,19 @@ def create_category(db: Session, payload: CategoryCreate) -> CategoryOut:
     return _serialize(cat, 0)
 
 
-def update_category(db: Session, category_id: str, payload: CategoryUpdate) -> CategoryOut:
+def _get_owned_category(db: Session, user_id: str, category_id: str) -> Category:
     cat = db.get(Category, category_id)
-    if cat is None:
+    if cat is None or cat.user_id != user_id:
         raise AppError("not_found", "Category not found.", status.HTTP_404_NOT_FOUND)
+    return cat
+
+
+def update_category(db: Session, user_id: str, category_id: str, payload: CategoryUpdate) -> CategoryOut:
+    cat = _get_owned_category(db, user_id, category_id)
 
     if payload.name is not None:
         norm = normalize_text(payload.name)
-        _ensure_unique_name(db, cat.group_type, norm, exclude_id=cat.id)
+        _ensure_unique_name(db, user_id, cat.group_type, norm, exclude_id=cat.id)
         cat.name = payload.name.strip()
         cat.normalized_name = norm
         cat.slug = _slugify(f"{cat.group_type}-{cat.name}")
@@ -158,12 +179,16 @@ def update_category(db: Session, category_id: str, payload: CategoryUpdate) -> C
 
     db.commit()
     db.refresh(cat)
-    return _serialize(cat, _usage_counts(db).get(cat.id, 0))
+    return _serialize(cat, _usage_counts(db, user_id).get(cat.id, 0))
 
 
-def reorder_categories(db: Session, group_type: str, ordered_ids: list[str]) -> list[CategoryOut]:
+def reorder_categories(db: Session, user_id: str, group_type: str, ordered_ids: list[str]) -> list[CategoryOut]:
     rows = list(
-        db.execute(select(Category).where(Category.group_type == group_type)).scalars().all()
+        db.execute(
+            select(Category).where(Category.user_id == user_id, Category.group_type == group_type)
+        )
+        .scalars()
+        .all()
     )
     by_id = {c.id: c for c in rows}
     pos = 0
@@ -176,31 +201,24 @@ def reorder_categories(db: Session, group_type: str, ordered_ids: list[str]) -> 
             c.sort_order = pos
             pos += 1
     db.commit()
-    return list_categories(db, group_type=group_type, include_archived=True)
+    return list_categories(db, user_id=user_id, group_type=group_type, include_archived=True)
 
 
-def set_archived(db: Session, category_id: str, archived: bool) -> CategoryOut:
-    cat = db.get(Category, category_id)
-    if cat is None:
-        raise AppError("not_found", "Category not found.", status.HTTP_404_NOT_FOUND)
+def set_archived(db: Session, user_id: str, category_id: str, archived: bool) -> CategoryOut:
+    cat = _get_owned_category(db, user_id, category_id)
     cat.is_archived = archived
-    if archived:
-        cat.is_active = False
-    else:
-        cat.is_active = True
+    cat.is_active = not archived
     db.commit()
     db.refresh(cat)
-    return _serialize(cat, _usage_counts(db).get(cat.id, 0))
+    return _serialize(cat, _usage_counts(db, user_id).get(cat.id, 0))
 
 
 def delete_category(
-    db: Session, category_id: str, *, reassign_to_category_id: str | None = None
+    db: Session, user_id: str, category_id: str, *, reassign_to_category_id: str | None = None
 ) -> dict[str, str]:
-    cat = db.get(Category, category_id)
-    if cat is None:
-        raise AppError("not_found", "Category not found.", status.HTTP_404_NOT_FOUND)
+    cat = _get_owned_category(db, user_id, category_id)
 
-    usage = _usage_counts(db).get(cat.id, 0)
+    usage = _usage_counts(db, user_id).get(cat.id, 0)
     if usage > 0:
         if not reassign_to_category_id:
             raise AppError(
@@ -219,24 +237,28 @@ def delete_category(
                 status.HTTP_400_BAD_REQUEST,
             )
         target = db.get(Category, reassign_to_category_id)
-        if target is None or target.group_type != cat.group_type:
+        if target is None or target.user_id != user_id or target.group_type != cat.group_type:
             raise AppError(
                 "invalid_reassign",
                 "Replacement category must exist in the same group.",
                 status.HTTP_400_BAD_REQUEST,
             )
-        # Reassign all references safely
-        for tx in db.execute(select(Transaction).where(Transaction.category_id == cat.id)).scalars().all():
+        for tx in db.execute(select(Transaction).where(Transaction.user_id == user_id, Transaction.category_id == cat.id)).scalars().all():
             tx.category_id = target.id
-        for sp in db.execute(select(TransactionSplit).where(TransactionSplit.category_id == cat.id)).scalars().all():
+        for sp in db.execute(
+            select(TransactionSplit)
+            .join(Transaction, TransactionSplit.transaction_id == Transaction.id)
+            .where(Transaction.user_id == user_id, TransactionSplit.category_id == cat.id)
+        ).scalars().all():
             sp.category_id = target.id
-        for inv in db.execute(select(Investment).where(Investment.category_id == cat.id)).scalars().all():
+        for inv in db.execute(select(Investment).where(Investment.user_id == user_id, Investment.category_id == cat.id)).scalars().all():
             inv.category_id = target.id
-        for rec in db.execute(select(RecurringTransaction).where(RecurringTransaction.category_id == cat.id)).scalars().all():
+        for rec in db.execute(select(RecurringTransaction).where(RecurringTransaction.user_id == user_id, RecurringTransaction.category_id == cat.id)).scalars().all():
             rec.category_id = target.id
-        for b in db.execute(select(Budget).where(Budget.category_id == cat.id)).scalars().all():
+        for b in db.execute(select(Budget).where(Budget.user_id == user_id, Budget.category_id == cat.id)).scalars().all():
             existing = db.execute(
                 select(Budget).where(
+                    Budget.user_id == user_id,
                     Budget.year == b.year,
                     Budget.month == b.month,
                     Budget.category_id == target.id,
@@ -252,10 +274,8 @@ def delete_category(
     return {"message": f"Category '{cat.name}' deleted."}
 
 
-def add_alias(db: Session, category_id: str, alias_raw: str) -> CategoryAliasOut:
-    cat = db.get(Category, category_id)
-    if cat is None:
-        raise AppError("not_found", "Category not found.", status.HTTP_404_NOT_FOUND)
+def add_alias(db: Session, user_id: str, category_id: str, alias_raw: str) -> CategoryAliasOut:
+    _get_owned_category(db, user_id, category_id)
     alias = alias_raw.strip()
     norm = normalize_text(alias)
     if not norm:
@@ -275,7 +295,8 @@ def add_alias(db: Session, category_id: str, alias_raw: str) -> CategoryAliasOut
     return CategoryAliasOut(id=row.id, alias=row.alias)
 
 
-def remove_alias(db: Session, category_id: str, alias_id: str) -> None:
+def remove_alias(db: Session, user_id: str, category_id: str, alias_id: str) -> None:
+    _get_owned_category(db, user_id, category_id)
     row = db.get(CategoryAlias, alias_id)
     if row is None or row.category_id != category_id:
         raise AppError("not_found", "Alias not found.", status.HTTP_404_NOT_FOUND)

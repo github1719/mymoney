@@ -54,15 +54,6 @@ async def lifespan(_app: FastAPI):
     settings = get_settings()
     settings.resolved_database_path.parent.mkdir(parents=True, exist_ok=True)
     settings.resolved_backup_dir.mkdir(parents=True, exist_ok=True)
-
-    # Seed defaults only if schema is already migrated (avoids failing before Alembic runs).
-    from sqlalchemy import inspect
-    from app.database.session import engine
-
-    if inspect(engine).has_table("categories") and inspect(engine).has_table("app_settings"):
-        with SessionLocal() as db:
-            seed_defaults(db)
-
     yield
 
 

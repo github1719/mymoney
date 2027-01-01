@@ -21,10 +21,13 @@ class Investment(Base):
             "current_value_paise IS NULL OR current_value_paise >= 0",
             name="non_negative_valuation",
         ),
-        Index("ix_investments_category", "category_id"),
+        Index("ix_investments_user_category", "user_id", "category_id"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    user_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=True
+    )
     name: Mapped[str] = mapped_column(String(140), nullable=False)
     category_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("categories.id", ondelete="RESTRICT"), nullable=False

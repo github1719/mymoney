@@ -41,17 +41,17 @@ def voice_status(
 @router.post("/parse-text")
 def parse_text(
     payload: ParseTextRequest,
-    _auth: AuthContext = Depends(require_csrf),
+    auth: AuthContext = Depends(require_csrf),
     db: Session = Depends(get_db),
 ) -> dict:
     """Parse spoken or typed shorthand text into pre-filled transaction fields."""
-    return voice_service.parse_voice_transcript(db, payload.transcript)
+    return voice_service.parse_voice_transcript(db, auth.user.id, payload.transcript)
 
 
 @router.post("/transcribe")
 async def transcribe_audio(
     file: UploadFile = File(...),
-    _auth: AuthContext = Depends(require_csrf),
+    auth: AuthContext = Depends(require_csrf),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> dict:
@@ -88,4 +88,4 @@ async def transcribe_audio(
             status.HTTP_422_UNPROCESSABLE_ENTITY,
         )
 
-    return voice_service.parse_voice_transcript(db, transcript)
+    return voice_service.parse_voice_transcript(db, auth.user.id, transcript)

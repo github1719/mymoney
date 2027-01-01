@@ -22,10 +22,13 @@ class Account(Base):
             "account_type IN ('cash', 'savings', 'bank', 'upi', 'credit_card', 'other')",
             name="valid_account_type",
         ),
-        Index("ix_accounts_type_archived", "account_type", "is_archived"),
+        Index("ix_accounts_user_type_archived", "user_id", "account_type", "is_archived"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    user_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=True
+    )
     name: Mapped[str] = mapped_column(String(100), nullable=False)
     account_type: Mapped[str] = mapped_column(String(24), nullable=False)
     institution: Mapped[str | None] = mapped_column(String(100), nullable=True)

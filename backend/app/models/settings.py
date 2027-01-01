@@ -10,15 +10,17 @@ from app.database.types import utc_now_iso
 
 
 class AppSettings(Base):
-    """Persistent user preferences and local app settings (singleton id=1)."""
+    """Persistent per-user preferences and app settings."""
 
     __tablename__ = "app_settings"
     __table_args__ = (
-        CheckConstraint("id = 1", name="singleton_id"),
         CheckConstraint("theme IN ('system', 'light', 'dark')", name="valid_theme"),
     )
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=True, unique=True
+    )
     currency_code: Mapped[str] = mapped_column(String(8), nullable=False, default="INR")
     currency_symbol: Mapped[str] = mapped_column(String(8), nullable=False, default="₹")
     timezone: Mapped[str] = mapped_column(String(64), nullable=False, default="Asia/Kolkata")

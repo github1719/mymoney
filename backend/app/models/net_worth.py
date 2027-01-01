@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from sqlalchemy import Boolean, CheckConstraint, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, CheckConstraint, ForeignKey, Index, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database.base import Base
@@ -22,6 +22,9 @@ class Asset(Base):
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    user_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=True
+    )
     name: Mapped[str] = mapped_column(String(140), nullable=False)
     asset_type: Mapped[str] = mapped_column(String(24), nullable=False, default="other")
     current_value_paise: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
@@ -51,6 +54,9 @@ class Liability(Base):
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    user_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=True
+    )
     name: Mapped[str] = mapped_column(String(140), nullable=False)
     liability_type: Mapped[str] = mapped_column(String(24), nullable=False, default="other")
     principal_paise: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
@@ -69,9 +75,15 @@ class NetWorthSnapshot(Base):
     """Historical monthly snapshot of assets, liabilities, and net worth."""
 
     __tablename__ = "net_worth_snapshots"
+    __table_args__ = (
+        Index("uq_net_worth_user_month", "user_id", "snapshot_month", unique=True),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
-    snapshot_month: Mapped[str] = mapped_column(String(7), nullable=False, unique=True)  # YYYY-MM
+    user_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=True
+    )
+    snapshot_month: Mapped[str] = mapped_column(String(7), nullable=False)  # YYYY-MM
     assets_accounts_paise: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     assets_investments_paise: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     assets_manual_paise: Mapped[int] = mapped_column(Integer, nullable=False, default=0)

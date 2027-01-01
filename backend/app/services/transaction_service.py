@@ -46,7 +46,7 @@ def _parse_positive_paise(raw: str) -> int:
 
 
 def _validate_splits(
-    db: Session, splits: list[SplitInput], total_paise: int
+    db: Session, user_id: str, splits: list[SplitInput], total_paise: int
 ) -> list[tuple[Category, int, str | None]]:
     if len(splits) < 2:
         raise AppError(
@@ -58,7 +58,7 @@ def _validate_splits(
     running = 0
     for item in splits:
         cat = db.get(Category, item.category_id)
-        if cat is None:
+        if cat is None or cat.user_id != user_id:
             raise AppError("not_found", "Split category not found.", status.HTTP_404_NOT_FOUND)
         amt = _parse_positive_paise(item.amount)
         running += amt
@@ -143,17 +143,20 @@ def serialize_transactions(db: Session, txs: list[Transaction]) -> list[Transact
     return out
 
 
-def create_transaction(db: Session, payload: TransactionCreate) -> TransactionOut:
+def create_transaction(db: Session, user_id: str, payload: TransactionCreate) -> TransactionOut:
     if payload.idempotency_key:
         existing = db.execute(
-            select(Transaction).where(Transaction.idempotency_key == payload.idempotency_key)
+            select(Transaction).where(
+                Transaction.user_id == user_id,
+                Transaction.idempotency_key == payload.idempotency_key,
+            )
         ).scalar_one_or_none()
         if existing is not None:
             return serialize_transactions(db, [existing])[0]
 
     amount_paise = _parse_positive_paise(payload.amount)
     src = db.get(Account, payload.account_id)
-    if src is None:
+    if src is None or src.user_id != user_id:
         raise AppError("not_found", "Account not found.", status.HTTP_404_NOT_FOUND)
 
     dst = None
@@ -166,24 +169,25 @@ def create_transaction(db: Session, payload: TransactionCreate) -> TransactionOu
                 status.HTTP_400_BAD_REQUEST,
             )
         dst = db.get(Account, payload.to_account_id)
-        if dst is None:
+        if dst is None or dst.user_id != user_id:
             raise AppError("not_found", "Destination account not found.", status.HTTP_404_NOT_FOUND)
         subtype = subtype or ("cc_payment" if dst.account_type == "credit_card" else "account_transfer")
     else:
         subtype = None
 
     is_split = bool(payload.splits)
-    resolved_splits = _validate_splits(db, payload.splits, amount_paise) if is_split else []
+    resolved_splits = _validate_splits(db, user_id, payload.splits, amount_paise) if is_split else []
 
     cat_id = None
     if not is_split and payload.transaction_type != "transfer":
         if payload.category_id:
             cat = db.get(Category, payload.category_id)
-            if cat is None:
+            if cat is None or cat.user_id != user_id:
                 raise AppError("not_found", "Category not found.", status.HTTP_404_NOT_FOUND)
             cat_id = cat.id
 
     tx = Transaction(
+        user_id=user_id,
         transaction_type=payload.transaction_type,
         transfer_subtype=subtype,
         amount_paise=amount_paise,
@@ -218,7 +222,9 @@ def create_transaction(db: Session, payload: TransactionCreate) -> TransactionOu
         )
 
     # Remember last-used account and payment method for fast manual entry
-    app_settings = db.get(AppSettings, 1)
+    app_settings = db.execute(
+        select(AppSettings).where(AppSettings.user_id == user_id)
+    ).scalar_one_or_none()
     if app_settings is not None:
         app_settings.last_used_account_id = src.id
         app_settings.last_used_payment_method = payload.payment_method
@@ -228,9 +234,9 @@ def create_transaction(db: Session, payload: TransactionCreate) -> TransactionOu
     return serialize_transactions(db, [tx])[0]
 
 
-def update_transaction(db: Session, tx_id: str, payload: TransactionUpdate) -> TransactionOut:
+def update_transaction(db: Session, user_id: str, tx_id: str, payload: TransactionUpdate) -> TransactionOut:
     tx = db.get(Transaction, tx_id)
-    if tx is None:
+    if tx is None or tx.user_id != user_id:
         raise AppError("not_found", "Transaction not found.", status.HTTP_404_NOT_FOUND)
 
     next_type = payload.transaction_type or tx.transaction_type
@@ -239,7 +245,7 @@ def update_transaction(db: Session, tx_id: str, payload: TransactionUpdate) -> T
     next_to_account_id = payload.to_account_id if payload.to_account_id is not None else tx.to_account_id
 
     src = db.get(Account, next_account_id)
-    if src is None:
+    if src is None or src.user_id != user_id:
         raise AppError("not_found", "Account not found.", status.HTTP_404_NOT_FOUND)
 
     if next_type == "transfer":
@@ -250,7 +256,7 @@ def update_transaction(db: Session, tx_id: str, payload: TransactionUpdate) -> T
                 status.HTTP_400_BAD_REQUEST,
             )
         dst = db.get(Account, next_to_account_id)
-        if dst is None:
+        if dst is None or dst.user_id != user_id:
             raise AppError("not_found", "Destination account not found.", status.HTTP_404_NOT_FOUND)
         tx.transfer_subtype = payload.transfer_subtype or (
             "cc_payment" if dst.account_type == "credit_card" else "account_transfer"
@@ -283,7 +289,7 @@ def update_transaction(db: Session, tx_id: str, payload: TransactionUpdate) -> T
             db.delete(existing_sp)
         db.flush()
         if payload.splits:
-            resolved = _validate_splits(db, payload.splits, next_amount)
+            resolved = _validate_splits(db, user_id, payload.splits, next_amount)
             tx.is_split = True
             tx.category_id = None
             for idx, (cat, sp_amt, sp_note) in enumerate(resolved):
@@ -301,7 +307,7 @@ def update_transaction(db: Session, tx_id: str, payload: TransactionUpdate) -> T
             tx.category_id = payload.category_id
     elif payload.category_id is not None and next_type != "transfer" and not tx.is_split:
         cat = db.get(Category, payload.category_id)
-        if cat is None:
+        if cat is None or cat.user_id != user_id:
             raise AppError("not_found", "Category not found.", status.HTTP_404_NOT_FOUND)
         tx.category_id = cat.id
 
@@ -313,9 +319,9 @@ def update_transaction(db: Session, tx_id: str, payload: TransactionUpdate) -> T
     return serialize_transactions(db, [tx])[0]
 
 
-def delete_transaction(db: Session, tx_id: str) -> None:
+def delete_transaction(db: Session, user_id: str, tx_id: str) -> None:
     tx = db.get(Transaction, tx_id)
-    if tx is None:
+    if tx is None or tx.user_id != user_id:
         raise AppError("not_found", "Transaction not found.", status.HTTP_404_NOT_FOUND)
     db.delete(tx)
     db.commit()
@@ -324,6 +330,7 @@ def delete_transaction(db: Session, tx_id: str) -> None:
 def list_transactions(
     db: Session,
     *,
+    user_id: str,
     search: str | None = None,
     transaction_type: str | None = None,
     category_id: str | None = None,
@@ -336,7 +343,7 @@ def list_transactions(
     page: int = 1,
     page_size: int = 50,
 ) -> TransactionListResponse:
-    stmt = select(Transaction).where(Transaction.status == "posted")
+    stmt = select(Transaction).where(Transaction.user_id == user_id, Transaction.status == "posted")
 
     if search and search.strip():
         like = f"%{search.strip()}%"
@@ -385,7 +392,9 @@ def list_transactions(
     )
 
 
-def quick_suggest(db: Session, description: str, transaction_type: str) -> QuickSuggestResponse:
+def quick_suggest(
+    db: Session, user_id: str, description: str, transaction_type: str
+) -> QuickSuggestResponse:
     """Offline keyword/alias suggestion engine + remembered last-used account/payment method."""
     group = "income" if transaction_type == "income" else (
         "investment" if transaction_type == "investment" else "expense"
@@ -394,6 +403,7 @@ def quick_suggest(db: Session, description: str, transaction_type: str) -> Quick
     categories = list(
         db.execute(
             select(Category).where(
+                Category.user_id == user_id,
                 Category.group_type == group,
                 Category.is_archived.is_(False),
                 Category.is_active.is_(True),
@@ -432,7 +442,7 @@ def quick_suggest(db: Session, description: str, transaction_type: str) -> Quick
     # Top used categories in this group
     top_rows = db.execute(
         select(Transaction.category_id, func.count(Transaction.id).label("cnt"))
-        .where(Transaction.category_id.is_not(None))
+        .where(Transaction.user_id == user_id, Transaction.category_id.is_not(None))
         .group_by(Transaction.category_id)
         .order_by(desc("cnt"))
         .limit(10)
@@ -445,7 +455,9 @@ def quick_suggest(db: Session, description: str, transaction_type: str) -> Quick
         if len(top_cats) >= 5:
             break
 
-    app_settings = db.get(AppSettings, 1)
+    app_settings = db.execute(
+        select(AppSettings).where(AppSettings.user_id == user_id)
+    ).scalar_one_or_none()
     return QuickSuggestResponse(
         suggested_category_id=matched_cat.id if matched_cat else None,
         suggested_category_name=matched_cat.name if matched_cat else None,

@@ -1,6 +1,7 @@
 export interface AuthStatusResponse {
   initialized: boolean;
   authenticated: boolean;
+  allow_registration?: boolean;
   pin_enabled: boolean;
   is_remote: boolean;
   app_name: string;

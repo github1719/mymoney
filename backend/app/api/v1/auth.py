@@ -108,17 +108,55 @@ def auth_status(
     settings: Settings = Depends(get_settings),
 ) -> AuthStatusResponse:
     initialized = auth_service.is_initialized(db)
-    primary = auth_service.get_primary_user(db) if initialized else None
+    pin_users_count = 0
+    if initialized:
+        from sqlalchemy import func, select
+        from app.models.user import User
+
+        pin_users_count = db.execute(
+            select(func.count(User.id)).where(User.pin_enabled.is_(True), User.pin_hash.is_not(None))
+        ).scalar_one()
     raw_token = request.cookies.get(SESSION_COOKIE_NAME)
     active = auth_service.resolve_active_session(db, settings, raw_token)
     return AuthStatusResponse(
         initialized=initialized,
         authenticated=active is not None,
-        pin_enabled=bool(primary and primary.pin_enabled and primary.pin_hash),
+        allow_registration=settings.allow_registration,
+        pin_enabled=pin_users_count > 0,
         is_remote=is_remote_request(request, settings),
         app_name=settings.app_name,
         version=__version__,
     )
+
+
+@router.post("/register", response_model=AuthMeResponse, status_code=status.HTTP_201_CREATED)
+def register(
+    payload: SetupRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> AuthMeResponse:
+    if not settings.allow_registration:
+        raise AppError(
+            code="registration_disabled",
+            message="New user sign-ups are currently disabled.",
+            status_code=status.HTTP_403_FORBIDDEN,
+        )
+    _enforce_rate_limit(request, settings, "register")
+    user, session_row, raw_token = auth_service.register_user(
+        db,
+        settings,
+        username=payload.username,
+        display_name=payload.display_name,
+        password=payload.password,
+        pin=payload.pin,
+        device_label=request.headers.get("user-agent", "")[:100] or None,
+        ip_address=get_client_ip(request, settings),
+        is_remote=is_remote_request(request, settings),
+    )
+    _set_session_cookie(response, request, settings, raw_token)
+    return _serialize_me(session_row, user)
 
 
 @router.post("/setup", response_model=AuthMeResponse, status_code=status.HTTP_201_CREATED)
@@ -180,6 +218,7 @@ def login_pin(
         db,
         settings,
         pin=payload.pin,
+        username=payload.username,
         device_label=payload.device_label or (request.headers.get("user-agent", "")[:100] or None),
         ip_address=get_client_ip(request, settings),
         is_remote=is_remote_request(request, settings),

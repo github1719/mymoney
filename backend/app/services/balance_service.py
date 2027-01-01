@@ -31,14 +31,13 @@ from app.models.transaction import Transaction
 def compute_account_balances(
     db: Session,
     *,
+    user_id: str | None = None,
     include_archived: bool = False,
 ) -> dict[str, int]:
-    """Compute exact current balance in paise for every account.
-
-    Returns mapping: {account_id: balance_paise}.
-    For credit cards, positive value means outstanding amount owed.
-    """
+    """Compute exact current balance in paise for every account belonging to user_id."""
     acct_query = select(Account)
+    if user_id is not None:
+        acct_query = acct_query.where(Account.user_id == user_id)
     if not include_archived:
         acct_query = acct_query.where(Account.is_archived.is_(False))
     accounts = list(db.execute(acct_query).scalars().all())
@@ -48,13 +47,10 @@ def compute_account_balances(
     acct_map = {a.id: a for a in accounts}
     balances: dict[str, int] = {a.id: a.opening_balance_paise for a in accounts}
 
-    txs = list(
-        db.execute(
-            select(Transaction).where(Transaction.status == "posted")
-        )
-        .scalars()
-        .all()
-    )
+    tx_stmt = select(Transaction).where(Transaction.status == "posted")
+    if user_id is not None:
+        tx_stmt = tx_stmt.where(Transaction.user_id == user_id)
+    txs = list(db.execute(tx_stmt).scalars().all())
 
     for tx in txs:
         amt = tx.amount_paise
@@ -81,12 +77,14 @@ def compute_account_balances(
     return balances
 
 
-def compute_account_balance(db: Session, account_id: str) -> int:
+def compute_account_balance(db: Session, account_id: str, user_id: str | None = None) -> int:
     """Return exact current balance in paise for a single account."""
     account = db.get(Account, account_id)
-    if account is None:
+    if account is None or (user_id is not None and account.user_id != user_id):
         return 0
-    return compute_account_balances(db, include_archived=True).get(account_id, account.opening_balance_paise)
+    return compute_account_balances(db, user_id=account.user_id, include_archived=True).get(
+        account_id, account.opening_balance_paise
+    )
 
 
 def compute_monthly_tx_deltas(

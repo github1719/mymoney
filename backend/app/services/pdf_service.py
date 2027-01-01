@@ -24,23 +24,25 @@ def _pdf_money(paise: int) -> str:
     return format_inr(paise, symbol="INR ")
 
 
-def generate_monthly_pdf_report(db: Session, year: int, month: int) -> bytes:
+def generate_monthly_pdf_report(db: Session, year: int, month: int, user_id: str | None = None) -> bytes:
     """Build a crisp printable PDF financial summary for a given month."""
     last_day = calendar.monthrange(year, month)[1]
     start = f"{year:04d}-{month:02d}-01"
     end = f"{year:04d}-{month:02d}-{last_day:02d}"
-    txs = list(
-        db.execute(
-            select(Transaction)
-            .where(Transaction.status == "posted", Transaction.tx_date >= start, Transaction.tx_date <= end)
-            .order_by(Transaction.tx_date.asc())
-        )
-        .scalars()
-        .all()
+    stmt = select(Transaction).where(
+        Transaction.status == "posted", Transaction.tx_date >= start, Transaction.tx_date <= end
     )
+    if user_id is not None:
+        stmt = stmt.where(Transaction.user_id == user_id)
+    txs = list(db.execute(stmt.order_by(Transaction.tx_date.asc())).scalars().all())
     deltas = compute_monthly_tx_deltas(txs)
-    cats = {c.id: c.name for c in db.execute(select(Category)).scalars().all()}
-    accs = {a.id: a.name for a in db.execute(select(Account)).scalars().all()}
+    cat_stmt = select(Category)
+    acc_stmt = select(Account)
+    if user_id is not None:
+        cat_stmt = cat_stmt.where(Category.user_id == user_id)
+        acc_stmt = acc_stmt.where(Account.user_id == user_id)
+    cats = {c.id: c.name for c in db.execute(cat_stmt).scalars().all()}
+    accs = {a.id: a.name for a in db.execute(acc_stmt).scalars().all()}
 
     buf = io.BytesIO()
     doc = SimpleDocTemplate(buf, pagesize=A4, title=f"MyMoney Report {calendar.month_name[month]} {year}")

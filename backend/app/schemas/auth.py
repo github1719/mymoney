@@ -14,6 +14,7 @@ _USERNAME_RE = re.compile(r"^[a-zA-Z0-9._-]{3,32}$")
 class AuthStatusResponse(BaseModel):
     initialized: bool
     authenticated: bool
+    allow_registration: bool = True
     pin_enabled: bool
     is_remote: bool
     app_name: str
@@ -61,6 +62,7 @@ class LoginRequest(BaseModel):
 
 
 class PinLoginRequest(BaseModel):
+    username: str | None = Field(default=None, max_length=64)
     pin: str = Field(min_length=4, max_length=6)
     device_label: str | None = Field(default=None, max_length=120)
 

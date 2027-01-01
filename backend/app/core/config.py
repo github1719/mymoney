@@ -49,6 +49,7 @@ class Settings(BaseSettings):
     cookie_secure: str = "auto"  # "auto" | "true" | "false"
     cookie_samesite: str = "lax"  # "lax" | "strict" | "none"
     trust_proxy_headers: bool = False
+    allow_registration: bool = True
 
     # Optional 100% offline local voice transcription (faster-whisper)
     voice_enabled: bool = True

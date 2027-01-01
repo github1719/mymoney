@@ -6,6 +6,7 @@ import socket
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.deps import AuthContext, get_auth_context, require_csrf
@@ -51,10 +52,12 @@ def _detect_lan_ips() -> list[str]:
 
 @router.get("")
 def get_app_settings(
-    _auth: AuthContext = Depends(get_auth_context),
+    auth: AuthContext = Depends(get_auth_context),
     db: Session = Depends(get_db),
 ) -> dict:
-    row = db.get(AppSettings, 1)
+    row = db.execute(
+        select(AppSettings).where(AppSettings.user_id == auth.user.id)
+    ).scalar_one_or_none()
     if row is None:
         return {"currency_code": "INR", "currency_symbol": "₹", "timezone": "Asia/Kolkata", "theme": "system"}
     return {
@@ -75,12 +78,14 @@ def get_app_settings(
 @router.put("")
 def update_app_settings(
     payload: AppSettingsUpdate,
-    _auth: AuthContext = Depends(require_csrf),
+    auth: AuthContext = Depends(require_csrf),
     db: Session = Depends(get_db),
 ) -> dict:
-    row = db.get(AppSettings, 1)
+    row = db.execute(
+        select(AppSettings).where(AppSettings.user_id == auth.user.id)
+    ).scalar_one_or_none()
     if row is None:
-        row = AppSettings(id=1)
+        row = AppSettings(user_id=auth.user.id)
         db.add(row)
     for field_name in [
         "theme",
@@ -94,7 +99,7 @@ def update_app_settings(
         if val is not None:
             setattr(row, field_name, val)
     db.commit()
-    return get_app_settings(_auth, db)
+    return get_app_settings(auth, db)
 
 
 @router.get("/network-info")

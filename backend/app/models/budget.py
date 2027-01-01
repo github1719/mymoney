@@ -20,6 +20,7 @@ class Budget(Base):
         CheckConstraint("alert_threshold_pct BETWEEN 1 AND 100", name="valid_alert_pct"),
         Index(
             "uq_budgets_overall_month",
+            "user_id",
             "year",
             "month",
             unique=True,
@@ -28,6 +29,7 @@ class Budget(Base):
         ),
         Index(
             "uq_budgets_category_month",
+            "user_id",
             "year",
             "month",
             "category_id",
@@ -38,6 +40,9 @@ class Budget(Base):
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    user_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=True
+    )
     year: Mapped[int] = mapped_column(Integer, nullable=False)
     month: Mapped[int] = mapped_column(Integer, nullable=False)
     category_id: Mapped[str | None] = mapped_column(

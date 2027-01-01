@@ -57,8 +57,10 @@ describe("Phase 3 Auth Flow & Layout", () => {
 
     renderWithQuery(<App />);
     expect(await screen.findByLabelText("Enter PIN")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /Password/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Sign In/i }));
     expect(screen.getByLabelText("Username")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Sign Up/i }));
+    expect(screen.getByRole("button", { name: /Create Account/i })).toBeInTheDocument();
   });
 
   it("renders sidebar and bottom nav with 5 primary routes when authenticated", async () => {
