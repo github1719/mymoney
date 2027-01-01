@@ -69,6 +69,7 @@ export function QuickTransactionModal({
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const mediaStreamRef = useRef<MediaStream | null>(null);
+  const speechRecRef = useRef<any>(null);
 
   const stopTracks = () => {
     mediaStreamRef.current?.getTracks().forEach((t) => t.stop());
@@ -79,6 +80,11 @@ export function QuickTransactionModal({
     if (!open) {
       if (mediaRecorderRef.current?.state === "recording") {
         mediaRecorderRef.current.stop();
+      }
+      try {
+        speechRecRef.current?.stop?.();
+      } catch {
+        // ignore
       }
       stopTracks();
       setRecording(false);
@@ -101,8 +107,80 @@ export function QuickTransactionModal({
     }
   };
 
+  const handleBrowserSpeechFallback = () => {
+    const SpeechRec =
+      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SpeechRec) {
+      setError(
+        "Voice recognition is unavailable on this browser. Tap the Description field and use your keyboard mic instead.",
+      );
+      return;
+    }
+
+    if (recording && speechRecRef.current) {
+      speechRecRef.current.stop();
+      return;
+    }
+
+    const rec = new SpeechRec();
+    rec.lang = "en-IN";
+    rec.interimResults = false;
+    rec.maxAlternatives = 1;
+    speechRecRef.current = rec;
+
+    rec.onresult = (event: any) => {
+      const transcript = event?.results?.[0]?.[0]?.transcript?.trim() ?? "";
+      setRecording(false);
+      if (!transcript) {
+        setError("Could not hear any speech. Please try again.");
+        return;
+      }
+      setTranscribing(true);
+      void apiRequest<VoiceParseResult>("/api/v1/voice/parse-text", {
+        method: "POST",
+        body: JSON.stringify({ transcript }),
+      })
+        .then((res) => applyVoiceResult(res))
+        .catch((err) => {
+          setError(err instanceof ApiError ? err.message : "Could not parse voice input.");
+        })
+        .finally(() => setTranscribing(false));
+    };
+
+    rec.onerror = (ev: any) => {
+      setRecording(false);
+      setTranscribing(false);
+      if (ev?.error === "not-allowed" || ev?.error === "service-not-allowed") {
+        setError("Microphone permission denied. Allow mic access in Safari settings.");
+      } else {
+        setError(`Voice input failed (${ev?.error ?? "unknown"}). Try again or type manually.`);
+      }
+    };
+
+    rec.onend = () => {
+      setRecording(false);
+    };
+
+    try {
+      setVoiceTranscript(null);
+      setRecording(true);
+      rec.start();
+    } catch {
+      setRecording(false);
+      setError("Could not start browser speech recognition.");
+    }
+  };
+
   const handleToggleVoice = async () => {
     setError(null);
+
+    // On cloud (Render Free tier), backend Whisper is disabled to stay under 512 MB RAM;
+    // automatically use browser SpeechRecognition + backend /voice/parse-text.
+    if (voiceStatus && !voiceStatus.enabled) {
+      handleBrowserSpeechFallback();
+      return;
+    }
+
     if (recording && mediaRecorderRef.current) {
       mediaRecorderRef.current.stop();
       return;
@@ -168,6 +246,14 @@ export function QuickTransactionModal({
     queryKey: ["accounts"],
     queryFn: () => apiRequest<Account[]>("/api/v1/accounts"),
     enabled: open,
+  });
+
+  const { data: voiceStatus } = useQuery({
+    queryKey: ["voice-status"],
+    queryFn: () =>
+      apiRequest<{ enabled: boolean; engine: string }>("/api/v1/voice/status"),
+    enabled: open,
+    staleTime: 60_000,
   });
 
   const { data: allCategories = [] } = useQuery({
@@ -368,7 +454,8 @@ export function QuickTransactionModal({
                 </span>
               ) : (
                 <span>
-                  Voice entry (local Whisper): <em>&ldquo;Spent 300 on milk&rdquo;</em>
+                  Voice entry ({voiceStatus?.enabled ? "local Whisper" : "browser speech"}):{" "}
+                  <em>&ldquo;Spent 300 on milk&rdquo;</em>
                 </span>
               )}
             </div>
