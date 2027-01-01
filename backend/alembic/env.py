@@ -16,8 +16,11 @@ if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
 settings = get_settings()
-settings.resolved_database_path.parent.mkdir(parents=True, exist_ok=True)
-config.set_main_option("sqlalchemy.url", settings.database_url)
+db_url = settings.database_url
+is_sqlite = db_url.startswith("sqlite")
+if is_sqlite:
+    settings.resolved_database_path.parent.mkdir(parents=True, exist_ok=True)
+config.set_main_option("sqlalchemy.url", db_url)
 
 target_metadata = Base.metadata
 
@@ -37,7 +40,7 @@ def run_migrations_offline() -> None:
         target_metadata=target_metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
-        render_as_batch=True,
+        render_as_batch=is_sqlite,
     )
 
     with context.begin_transaction():
@@ -50,13 +53,14 @@ def run_migrations_online() -> None:
         prefix="sqlalchemy.",
         poolclass=pool.NullPool,
     )
-    event.listen(connectable, "connect", _set_sqlite_fk)
+    if is_sqlite:
+        event.listen(connectable, "connect", _set_sqlite_fk)
 
     with connectable.connect() as connection:
         context.configure(
             connection=connection,
             target_metadata=target_metadata,
-            render_as_batch=True,
+            render_as_batch=is_sqlite,
             compare_type=True,
         )
 

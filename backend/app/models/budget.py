@@ -24,6 +24,7 @@ class Budget(Base):
             "month",
             unique=True,
             sqlite_where=text("category_id IS NULL"),
+            postgresql_where=text("category_id IS NULL"),
         ),
         Index(
             "uq_budgets_category_month",
@@ -32,6 +33,7 @@ class Budget(Base):
             "category_id",
             unique=True,
             sqlite_where=text("category_id IS NOT NULL"),
+            postgresql_where=text("category_id IS NOT NULL"),
         ),
     )
 

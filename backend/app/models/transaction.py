@@ -54,6 +54,9 @@ class Transaction(Base):
             sqlite_where=text(
                 "recurring_id IS NOT NULL AND recurring_occurrence_date IS NOT NULL"
             ),
+            postgresql_where=text(
+                "recurring_id IS NOT NULL AND recurring_occurrence_date IS NOT NULL"
+            ),
         ),
     )
 

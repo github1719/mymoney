@@ -1,4 +1,4 @@
-"""SQLite engine and session factory with WAL mode and strict FK enforcement."""
+"""Database engine and session factory supporting both local SQLite (WAL) and PostgreSQL."""
 
 from __future__ import annotations
 
@@ -24,21 +24,30 @@ def _configure_sqlite_pragmas(dbapi_connection, _connection_record) -> None:
 
 
 def create_db_engine(database_url: str | None = None) -> Engine:
-    """Create a configured SQLite SQLAlchemy engine."""
+    """Create a configured SQLAlchemy engine for SQLite or PostgreSQL."""
     settings = get_settings()
     url = database_url or settings.database_url
 
-    if url.startswith("sqlite:///") and ":memory:" not in url:
-        db_file = Path(url.removeprefix("sqlite:///"))
-        db_file.parent.mkdir(parents=True, exist_ok=True)
+    if url.startswith("sqlite"):
+        if url.startswith("sqlite:///") and ":memory:" not in url:
+            db_file = Path(url.removeprefix("sqlite:///"))
+            db_file.parent.mkdir(parents=True, exist_ok=True)
+        engine = create_engine(
+            url,
+            connect_args={"check_same_thread": False, "timeout": 15},
+            future=True,
+        )
+        event.listen(engine, "connect", _configure_sqlite_pragmas)
+        return engine
 
-    engine = create_engine(
+    # PostgreSQL (e.g. Supabase Session/Transaction Pooler)
+    return create_engine(
         url,
-        connect_args={"check_same_thread": False, "timeout": 15},
+        pool_pre_ping=True,
+        pool_size=5,
+        max_overflow=10,
         future=True,
     )
-    event.listen(engine, "connect", _configure_sqlite_pragmas)
-    return engine
 
 
 engine = create_db_engine()

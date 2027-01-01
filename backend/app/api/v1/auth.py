@@ -45,7 +45,7 @@ def _set_session_cookie(
         key=SESSION_COOKIE_NAME,
         value=raw_token,
         httponly=True,
-        samesite="lax",
+        samesite=settings.cookie_samesite,  # type: ignore[arg-type]
         secure=should_use_secure_cookie(request, settings),
         path="/",
         max_age=settings.session_max_hours * 3600,
@@ -56,7 +56,7 @@ def _clear_session_cookie(response: Response, request: Request, settings: Settin
     response.delete_cookie(
         key=SESSION_COOKIE_NAME,
         httponly=True,
-        samesite="lax",
+        samesite=settings.cookie_samesite,  # type: ignore[arg-type]
         secure=should_use_secure_cookie(request, settings),
         path="/",
     )

@@ -1,7 +1,7 @@
 import { useState, type ChangeEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Download, FileJson, FileSpreadsheet, FileText, ShieldAlert, Upload } from "lucide-react";
-import { ApiError, apiRequest } from "@/services/api";
+import { ApiError, apiRequest, apiUrl } from "@/services/api";
 import { invalidateFinanceQueries } from "@/lib/query";
 
 function getCsrfFromMe(): Promise<string> {
@@ -10,7 +10,7 @@ function getCsrfFromMe(): Promise<string> {
 
 async function downloadWithPost(url: string, body?: unknown, fallbackName = "export"): Promise<void> {
   const csrf = await getCsrfFromMe();
-  const res = await fetch(url, {
+  const res = await fetch(apiUrl(url), {
     method: "POST",
     credentials: "include",
     headers: {

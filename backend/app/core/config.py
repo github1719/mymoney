@@ -5,7 +5,7 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import field_validator
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Project root: <root>/backend/app/core/config.py -> parents[3]
@@ -29,6 +29,8 @@ class Settings(BaseSettings):
     host: str = "127.0.0.1"
     port: int = 8000
 
+    # Optional cloud database URL (e.g. Supabase PostgreSQL). When unset, uses local SQLite.
+    database_url_env: str | None = Field(default=None, validation_alias="DATABASE_URL")
     database_path: str = "data/mymoney.db"
     backup_dir: str = "backups"
     frontend_dist_dir: str = "frontend/dist"
@@ -45,6 +47,7 @@ class Settings(BaseSettings):
     session_max_hours: int = 12
     remote_session_idle_minutes: int = 15
     cookie_secure: str = "auto"  # "auto" | "true" | "false"
+    cookie_samesite: str = "lax"  # "lax" | "strict" | "none"
     trust_proxy_headers: bool = False
 
     # Optional 100% offline local voice transcription (faster-whisper)
@@ -69,6 +72,14 @@ class Settings(BaseSettings):
             raise ValueError("COOKIE_SECURE must be one of: auto, true, false")
         return normalized
 
+    @field_validator("cookie_samesite")
+    @classmethod
+    def validate_cookie_samesite(cls, value: str) -> str:
+        normalized = value.strip().lower()
+        if normalized not in {"lax", "strict", "none"}:
+            raise ValueError("COOKIE_SAMESITE must be one of: lax, strict, none")
+        return normalized
+
     @property
     def resolved_database_path(self) -> Path:
         raw = Path(self.database_path)
@@ -76,7 +87,18 @@ class Settings(BaseSettings):
 
     @property
     def database_url(self) -> str:
+        if self.database_url_env and self.database_url_env.strip():
+            raw = self.database_url_env.strip()
+            if raw.startswith("postgres://"):
+                return "postgresql+psycopg://" + raw.removeprefix("postgres://")
+            if raw.startswith("postgresql://"):
+                return "postgresql+psycopg://" + raw.removeprefix("postgresql://")
+            return raw
         return f"sqlite:///{self.resolved_database_path.as_posix()}"
+
+    @property
+    def is_sqlite(self) -> bool:
+        return self.database_url.startswith("sqlite")
 
     @property
     def resolved_backup_dir(self) -> Path:

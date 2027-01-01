@@ -178,8 +178,8 @@ def upgrade() -> None:
     sa.PrimaryKeyConstraint('id', name=op.f('pk_budgets'))
     )
     with op.batch_alter_table('budgets', schema=None) as batch_op:
-        batch_op.create_index('uq_budgets_category_month', ['year', 'month', 'category_id'], unique=True, sqlite_where=sa.text('category_id IS NOT NULL'))
-        batch_op.create_index('uq_budgets_overall_month', ['year', 'month'], unique=True, sqlite_where=sa.text('category_id IS NULL'))
+        batch_op.create_index('uq_budgets_category_month', ['year', 'month', 'category_id'], unique=True, sqlite_where=sa.text('category_id IS NOT NULL'), postgresql_where=sa.text('category_id IS NOT NULL'))
+        batch_op.create_index('uq_budgets_overall_month', ['year', 'month'], unique=True, sqlite_where=sa.text('category_id IS NULL'), postgresql_where=sa.text('category_id IS NULL'))
 
     op.create_table('category_aliases',
     sa.Column('id', sa.String(length=36), nullable=False),
@@ -332,7 +332,7 @@ def upgrade() -> None:
         batch_op.create_index('ix_transactions_date_type', ['tx_date', 'transaction_type'], unique=False)
         batch_op.create_index('ix_transactions_external_hash', ['external_hash'], unique=False)
         batch_op.create_index('ix_transactions_to_account_date', ['to_account_id', 'tx_date'], unique=False)
-        batch_op.create_index('uq_transactions_recurring_occurrence', ['recurring_id', 'recurring_occurrence_date'], unique=True, sqlite_where=sa.text('recurring_id IS NOT NULL AND recurring_occurrence_date IS NOT NULL'))
+        batch_op.create_index('uq_transactions_recurring_occurrence', ['recurring_id', 'recurring_occurrence_date'], unique=True, sqlite_where=sa.text('recurring_id IS NOT NULL AND recurring_occurrence_date IS NOT NULL'), postgresql_where=sa.text('recurring_id IS NOT NULL AND recurring_occurrence_date IS NOT NULL'))
 
     op.create_table('investment_transactions',
     sa.Column('id', sa.String(length=36), nullable=False),
