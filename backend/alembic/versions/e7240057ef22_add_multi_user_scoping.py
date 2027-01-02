@@ -32,8 +32,9 @@ def upgrade() -> None:
     insp = sa.inspect(conn)
     if conn.dialect.name == 'postgresql':
         for cc in insp.get_check_constraints('app_settings'):
-            if 'id = 1' in (cc.get('sqltext') or ''):
-                op.drop_constraint(cc['name'], 'app_settings', type_='check')
+            if 'id = 1' in (cc.get('sqltext') or '') and cc.get('name'):
+                cc_name = str(cc['name']).replace('"', '""')
+                op.execute(sa.text(f'ALTER TABLE app_settings DROP CONSTRAINT IF EXISTS "{cc_name}"'))
     with op.batch_alter_table('app_settings', schema=None) as batch_op:
         batch_op.add_column(sa.Column('user_id', sa.String(length=36), nullable=True))
         batch_op.create_unique_constraint(batch_op.f('uq_app_settings_user_id'), ['user_id'])
